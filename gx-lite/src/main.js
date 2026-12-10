@@ -322,8 +322,24 @@ function setPanelWidth(w) {
   panelWidth = Math.max(260, Math.min(panelMax(), Math.round(+w || 420)));
   applyLayout(); pushState();
 }
+// A collapsed group does not run: its tabs are unloaded right away (the page you are on, and tabs playing audio, are left alone).
+// Clicking one later loads it again.
+function unloadCollapsedGroups() {
+  const act = activeTab();
+  for (const t of tabs.values()) {
+    if (!t.view || t === act || t.groupId == null) continue;
+    const g = workspaces[t.ws] && workspaces[t.ws].groups.find((x) => x.id === t.groupId);
+    if (!g || !g.collapsed) continue;
+    const wc = t.view.webContents;
+    if (wc.isDestroyed()) { t.view = null; continue; }
+    if (wc.isCurrentlyAudible()) continue;
+    console.log(`[memory] unloaded tab in collapsed group: ${hostOf(t.url)}`);
+    destroyView(t);
+  }
+}
 function syncViews() {
   const act = activeTab();
+  unloadCollapsedGroups();
   if (act && !act.view) createView(act);
   const now = Date.now();
   for (const t of tabs.values()) {
@@ -602,6 +618,7 @@ function togglePanel(appId) {
 // ---------- memory: discard idle tabs and panels ----------
 function sweep() {
   const now = Date.now(), act = activeTab();
+  unloadCollapsedGroups();   // catches tabs whose audio has stopped since the group was collapsed
   const lim = (settings().unloadMinutes ?? 5) * 60 * 1000;      // 0 = never unload
   for (const t of tabs.values()) {
     if (!t.view || t === act) continue;
