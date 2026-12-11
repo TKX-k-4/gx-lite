@@ -25,6 +25,8 @@ if (location.protocol === 'file:' && /\/renderer\/(newtab|settings|console|termi
     profList: () => ipcRenderer.invoke('prof:list'),
     profAdd: (d) => ipcRenderer.invoke('prof:add', d),
     profUpdate: (d) => ipcRenderer.invoke('prof:update', d),
+    getUpdate: () => ipcRenderer.invoke('update:get'),
+    checkUpdate: () => ipcRenderer.invoke('update:check-now'),
     profDelete: (id) => ipcRenderer.invoke('prof:delete', id),
     profOpen: (id) => ipcRenderer.send('prof:open', id),
     extList: () => ipcRenderer.invoke('ext:list'),

@@ -61,6 +61,35 @@
   };
   $('#ai-clear').onclick = async () => { await window.gx.clearApiKey(); await aiRefresh(); };
   aiRefresh();
+  // ---------- updates ----------
+  let updPoll = null;
+  function showUpdate(r) {
+    const st = $('#upd-status'), btn = $('#upd-check');
+    if (!r) return;
+    $('#ver').textContent = 'v' + r.current;
+    const u = r.state && r.state.state;
+    let busy = false, msg;
+    if (!r.packaged) msg = 'Updates only work in the installed app, not when it is run with npm start.';
+    else if (u === 'checking') { msg = 'Checking GitHub…'; busy = true; }
+    else if (u === 'none') msg = `You are on the latest version (v${r.current}).`;
+    else if (u === 'available') { msg = `Version ${r.state.version} found. Starting the update…`; busy = true; }
+    else if (u === 'manual') msg = `Version ${r.state.version} is on GitHub. The download page was opened.`;
+    else if (u === 'downloading') { msg = `Downloading version ${r.state.version}… ${r.state.percent || 0}%`; busy = true; }
+    else if (u === 'installing' || u === 'ready') { msg = `Installing version ${r.state.version}. GX Lite will relaunch in a moment.`; busy = true; }
+    else if (u === 'error') msg = 'Could not check for updates. Check your internet connection and try again.';
+    else return;
+    st.textContent = msg;
+    btn.disabled = busy;
+    clearInterval(updPoll);
+    if (busy) updPoll = setInterval(async () => { const n = await window.gx.getUpdate(); if (n && n.state) showUpdate(n); else { clearInterval(updPoll); btn.disabled = false; } }, 500);
+  }
+  $('#upd-check').onclick = async () => {
+    $('#upd-check').disabled = true;
+    $('#upd-status').textContent = 'Checking GitHub…';
+    try { showUpdate(await window.gx.checkUpdate()); }
+    catch { $('#upd-status').textContent = 'Could not check for updates. Try again in a moment.'; $('#upd-check').disabled = false; }
+  };
+  window.gx.getUpdate().then((r) => { if (r) { $('#ver').textContent = 'v' + r.current; if (r.state && ['downloading', 'installing', 'ready'].includes(r.state.state)) showUpdate(r); } });
   $('#adblock').onchange = (e) => window.gx.setSettings({ adBlock: e.target.checked });
   $('#bar').onchange = (e) => window.gx.setSettings({ showBookmarksBar: e.target.checked });
   document.querySelectorAll('[data-app]').forEach((el) => {

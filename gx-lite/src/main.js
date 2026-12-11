@@ -1784,15 +1784,19 @@ function dlPush() {
   pushState();
   if (dlOpen && dlView && !dlView.webContents.isDestroyed()) { dlView.webContents.send('dl:items', dlPayload()); dlPlace(); }
 }
+let dlAsking = false;
 function onWillDownload(item) {
+  if (dlAsking) { item.cancel(); return; }
   const suggested = item.getFilename() || 'download';
   const lastDir = sessionStore?.data.lastDlDir;
   const dir = lastDir && fs.existsSync(lastDir) ? lastDir : app.getPath('downloads');
   const ext = path.extname(suggested).slice(1);
-  const choice = dialog.showSaveDialogSync(win, {
+  dlAsking = true;
+  let choice;
+  try { choice = dialog.showSaveDialogSync(win, {
     title: 'Save file as', defaultPath: path.join(dir, suggested), buttonLabel: 'Save',
     filters: ext ? [{ name: `${ext.toUpperCase()} file`, extensions: [ext] }, { name: 'All files', extensions: ['*'] }] : undefined
-  });
+  }); } finally { dlAsking = false; }
   if (!choice) { item.cancel(); return; }
   item.setSavePath(choice);
   if (sessionStore) { sessionStore.data.lastDlDir = path.dirname(choice); sessionStore.save(); }
@@ -1949,18 +1953,19 @@ ipcMain.on('extmenu:pick', (e, action, id) => {
 });
 
 // ---------- Chrome Web Store extensions (electron-chrome-web-store, MIT) ----------
+const allExtensions = (ses) => (ses.extensions || ses).getAllExtensions();   // Electron 38 moved it to session.extensions
 async function setupExtensions() {
   try {
     extLib = require('electron-chrome-web-store');
     const ses = session.fromPartition('persist:main');
     await extLib.installChromeWebStore({ session: ses, extensionsPath: path.join(app.getPath('userData'), 'Extensions'), autoUpdate: true });
-    console.log(`[extensions] Chrome Web Store enabled (${ses.getAllExtensions().length} installed)`);
+    console.log(`[extensions] Chrome Web Store enabled (${allExtensions(ses).length} installed)`);
   } catch (e) { extLib = null; console.log('[extensions] unavailable:', e.message); }
 }
 const MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', svg: 'image/svg+xml', gif: 'image/gif' };
 function extList() {
   const ses = session.fromPartition('persist:main');
-  return ses.getAllExtensions().map((x) => {
+  return allExtensions(ses).map((x) => {
     const m = x.manifest || {};
     let icon = '';
     try {
@@ -2038,7 +2043,7 @@ ipcMain.handle('default:set', (e) => {
 // so on Mac we only tell the user a new version exists. Set to true once the Mac app is signed
 // and the build also produces a .zip.
 const MAC_AUTO_INSTALL = false;
-let UPDATER = null, userCheck = false;
+let UPDATER = null, userCheck = false, autoInstallNext = false;   // autoInstallNext: the Settings button wants a found update installed right away
 
 function updateConfig() {
   try {
@@ -2049,6 +2054,8 @@ function updateConfig() {
 function setUpdate(state, clearAfterMs) {
   updateState = state;
   pushState();
+  if (state && state.state === 'available' && autoInstallNext) { autoInstallNext = false; setImmediate(installUpdate); }
+  else if (state && (state.state === 'none' || state.state === 'error')) autoInstallNext = false;
   if (clearAfterMs) setTimeout(() => { if (updateState === state) { updateState = null; pushState(); } }, clearAfterMs);
 }
 const isNewer = (a, b) => {
@@ -2216,10 +2223,20 @@ async function checkForUpdates(userInitiated = false) {
     userCheck = false;
   }
 }
-ipcMain.on('update:install', () => {
+function installUpdate() {
   if (UPDATER && updateState?.state === 'ready') UPDATER.quitAndInstall(true, true);
   else if (updateState?.state === 'available' && updateState.viaUpdater) startUpdaterDownload();
   else if (updateState?.state === 'available') { if (process.platform === 'darwin') startMacUpdate(); else if (process.platform === 'win32') startWinUpdate(); else if (updateState.url) shell.openExternal(updateState.url); }
+}
+ipcMain.on('update:install', installUpdate);
+// Settings > Updates: check GitHub, and if there is a newer version download it, install it and relaunch
+ipcMain.handle('update:get', (e) => (isInternal(e) ? { current: app.getVersion(), packaged: app.isPackaged, state: updateState } : null));
+ipcMain.handle('update:check-now', async (e) => {
+  if (!isInternal(e)) return null;
+  if (!app.isPackaged) return { current: app.getVersion(), packaged: false, state: null };
+  autoInstallNext = true;
+  try { await checkForUpdates(true); } finally { autoInstallNext = false; }
+  return { current: app.getVersion(), packaged: true, state: updateState };
 });
 ipcMain.on('update:open', () => { const u = updateState?.url; if (u && u.startsWith('https://github.com/')) shell.openExternal(u); });
 
@@ -2280,14 +2297,26 @@ app.whenReady().then(() => {
   setTimeout(() => checkForUpdates(false), 10 * 1000);
   setInterval(() => checkForUpdates(false), 4 * 60 * 60 * 1000);
 });
-app.on('before-quit', () => {
+let quitReady = false;
+app.on('before-quit', (e) => {
   try {
     saveSession(true);
     settingsStore?.flush(); dlStore?.flush(); bmStore?.flush(); iconStore?.flush(); historyStore?.flush(); vault?.flush();
-    try { ptyProc?.kill(); } catch {}
     const s = session.fromPartition('persist:main');
     s.flushStorageData(); s.cookies.flushStore();
   } catch {}
+  // A terminal shell that is still running must be stopped BEFORE the app shuts down. If node-pty reports the exit while
+  // Node is already tearing down, it throws from native code and macOS aborts the app (the "quit unexpectedly" crash).
+  // So: stop the shell now, wait for its exit message, then quit for real.
+  if (ptyProc && !quitReady) {
+    e.preventDefault();
+    const p = ptyProc;
+    ptyProc = null; ptyBuf = '';
+    const finish = () => { if (quitReady) return; quitReady = true; app.quit(); };
+    try { p.onExit(finish); p.kill(); } catch { finish(); return; }
+    if (process.platform !== 'win32') setTimeout(() => { try { p.kill('SIGKILL'); } catch {} }, 600);   // a shell that ignores the hangup
+    setTimeout(finish, 1500);                                                                          // never hang the quit
+  }
 });
 app.on('second-instance', (_e, argv) => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); const u = urlFromArgs(argv); if (u) newTab(u); } });
 app.on('window-all-closed', () => app.quit());
