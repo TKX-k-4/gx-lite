@@ -71,12 +71,20 @@
     let busy = false, msg;
     if (!r.packaged) msg = 'Updates only work in the installed app, not when it is run with npm start.';
     else if (u === 'checking') { msg = 'Checking GitHub…'; busy = true; }
-    else if (u === 'none') msg = `You are on the latest version (v${r.current}).`;
+    else if (u === 'none') msg = r.state.note === 'no-release' ? 'GitHub has no published release to update to. A release only counts when it is published (not a draft or pre-release), and a private repository cannot be read.' : `You are on the latest version (v${r.current}).`;
     else if (u === 'available') { msg = `Version ${r.state.version} found. Starting the update…`; busy = true; }
     else if (u === 'manual') msg = `Version ${r.state.version} is on GitHub. The download page was opened.`;
     else if (u === 'downloading') { msg = `Downloading version ${r.state.version}… ${r.state.percent || 0}%`; busy = true; }
     else if (u === 'installing' || u === 'ready') { msg = `Installing version ${r.state.version}. GX Lite will relaunch in a moment.`; busy = true; }
-    else if (u === 'error') msg = 'Could not check for updates. Check your internet connection and try again.';
+    else if (u === 'error') {
+      const why = r.state.reason;
+      msg = why === 'offline' ? 'Could not reach GitHub. Check your internet connection and try again.'
+        : why === 'rate-limit' ? 'GitHub is limiting requests right now. Try again in a few minutes.'
+        : why === 'http' ? `GitHub answered with an error (${r.state.detail || 'unknown'}).`
+        : why === 'download' ? `The update could not be downloaded${r.state.detail ? ': ' + r.state.detail : ''}.`
+        : why === 'config' ? (r.state.detail || 'No GitHub repository is set up for updates.')
+        : 'Could not check for updates.' + (r.state.detail ? ' ' + r.state.detail : '');
+    }
     else return;
     st.textContent = msg;
     btn.disabled = busy;

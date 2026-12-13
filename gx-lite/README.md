@@ -89,3 +89,7 @@ The terminal looks like macOS Terminal.app and starts `opencode` by default (scr
 - **Authenticator** (profile menu, View menu, Settings): 2-step verification codes (TOTP), encrypted like passwords, with autofill on code boxes.
 - **Default browser** (Settings): macOS asks you to confirm; on Windows the button opens Default apps and you pick GX Lite there.
 - Tools: `tools/measure-memory.*` adds up each browser's memory for fair comparisons.
+
+## Extension support
+
+Chrome Web Store extensions get real browser APIs (chrome.tabs, chrome.windows, chrome.contextMenus, chrome.cookies, chrome.webNavigation, chrome.notifications) through `electron-chrome-extensions`, which is licensed GPL-3.0 (or under a paid proprietary license). Set `EXT_API_LICENSE` in `src/main.js` to match the license you use. Run `npm install` after updating. GX Lite adds the APIs Electron lacks, backed by its own tabs: chrome.tabGroups, chrome.tabs.group/ungroup, groupId on every tab, chrome.downloads.download (it still asks where to save), and chrome.tabs.query also lists sleeping (unloaded) tabs. chrome.sidePanel is an empty stand-in. chrome.declarativeNetRequest, chrome.offscreen and chrome.identity are still unavailable. Extensions that block requests with chrome.webRequest do not work while the built-in ad blocker is on, because Electron allows only one webRequest listener.

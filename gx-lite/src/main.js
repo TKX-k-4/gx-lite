@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, WebContentsView, ipcMain, Menu, session, shell, clipboard, net, screen, safeStorage, dialog, systemPreferences } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, Menu, MenuItem, session, shell, clipboard, net, screen, safeStorage, dialog, systemPreferences } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -119,7 +119,8 @@ const DEFAULT_BOOKMARKS = { items: [
   { id: 'b5', title: 'Discord', url: 'https://discord.com/app' },
   { id: 'b6', title: '3D Graphing Calculator', url: 'https://www.desmos.com/3d' },
   { id: 'b7', title: 'GitHub', url: 'https://github.com/' },
-  { id: 'b8', title: 'Spotify', url: 'https://open.spotify.com/' }
+  { id: 'b8', title: 'Spotify', url: 'https://open.spotify.com/' },
+  { id: 'b9', title: 'Gmail', url: 'https://mail.google.com/' }
 ] };
 
 // ---------- tiny JSON store ----------
@@ -159,7 +160,8 @@ let omniView = null;
 const omni = { items: [], sel: -1, text: '', rect: null, seq: 0 };
 let historyStore, secretsStore;
 let vault = null, pendingSave = null, lastPrompt = '';
-let groupsStore = null, extLib = null;
+let groupsStore = null, extLib = null, extApi = null, extActiveTab = null;
+const extTracked = new WeakSet();
 let extMenuView = null, extPopupView = null, extMenuOpen = false, extShownAt = 0, extRect = null;
 let afView = null;
 const af = { items: [], ctx: null, rect: null, tab: null };
@@ -341,6 +343,7 @@ function syncViews() {
   const act = activeTab();
   unloadCollapsedGroups();
   if (act && !act.view) createView(act);
+  if (act && act.view && extApi && extActiveTab !== act.id) { extActiveTab = act.id; try { extApi.selectTab(act.view.webContents); } catch {} }
   const now = Date.now();
   for (const t of tabs.values()) {
     if (!t.view) continue;
@@ -396,6 +399,7 @@ function createView(tab) {
 
 function wireTab(wc, tab) {
   wcTabs.set(wc.id, tab);
+  extTrack(wc);
   wc.on('did-finish-load', () => maybePromptSave(tab));
   wc.on('did-navigate-in-page', () => maybePromptSave(tab));
   const upd = () => { if (!wc.isDestroyed()) pushState(); };
@@ -705,7 +709,12 @@ function pageMenu(wc, p, tabId) {
     { label: 'Forward', enabled: wc.navigationHistory.canGoForward(), click: () => navigate(wc, 'forward') },
     { label: 'Reload', click: () => wc.reload() }, { type: 'separator' },
     { label: 'Inspect', click: () => wc.inspectElement(p.x, p.y) });
-  Menu.buildFromTemplate(t).popup({ window: win });
+  const menu = Menu.buildFromTemplate(t);
+  try {
+    const ex = extApi ? extApi.getContextMenuItems(wc, p) : [];
+    if (ex.length) { menu.append(new MenuItem({ type: 'separator' })); ex.forEach((i) => menu.append(i)); }
+  } catch {}
+  menu.popup({ window: win });
 }
 
 function buildMenu() {
@@ -1784,10 +1793,11 @@ function dlPush() {
   pushState();
   if (dlOpen && dlView && !dlView.webContents.isDestroyed()) { dlView.webContents.send('dl:items', dlPayload()); dlPlace(); }
 }
-let dlAsking = false;
+let dlAsking = false, dlNameHint = null;
 function onWillDownload(item) {
   if (dlAsking) { item.cancel(); return; }
-  const suggested = item.getFilename() || 'download';
+  const suggested = dlNameHint || item.getFilename() || 'download';
+  dlNameHint = null;
   const lastDir = sessionStore?.data.lastDlDir;
   const dir = lastDir && fs.existsSync(lastDir) ? lastDir : app.getPath('downloads');
   const ext = path.extname(suggested).slice(1);
@@ -1954,10 +1964,159 @@ ipcMain.on('extmenu:pick', (e, action, id) => {
 
 // ---------- Chrome Web Store extensions (electron-chrome-web-store, MIT) ----------
 const allExtensions = (ses) => (ses.extensions || ses).getAllExtensions();   // Electron 38 moved it to session.extensions
+// electron-chrome-extensions gives extensions the browser APIs Electron does not have: chrome.tabs, chrome.windows,
+// chrome.contextMenus, chrome.cookies, chrome.webNavigation, chrome.notifications and more.
+// It is GPL-3.0 software. Change this to 'Patron-License-2020-11-19' only if you have bought its proprietary license.
+const EXT_API_LICENSE = 'GPL-3.0';
+function extTrack(wc) {
+  if (!extApi || extTracked.has(wc) || !win) return;
+  extTracked.add(wc);
+  try { extApi.addTab(wc, win); } catch (e) { console.log('[extensions] could not track a tab:', e.message); }
+}
+function setupExtensionApis(ses) {
+  try {
+    const { ElectronChromeExtensions } = require('electron-chrome-extensions');
+    const tabOf = (wc) => wcTabs.get(wc.id);
+    extApi = new ElectronChromeExtensions({
+      license: EXT_API_LICENSE,
+      session: ses,
+      // chrome.tabs.create
+      createTab: async (details) => {
+        const t = newTab(details.url || NEWTAB_URL, { background: details.active === false });
+        if (!t.view) { createView(t); refresh(); }          // a background tab still needs a live page to hand back
+        return [t.view.webContents, win];
+      },
+      // chrome.tabs.update({ active: true })
+      selectTab: (wc) => { const t = tabOf(wc); if (t) activate(t.id); },
+      // chrome.tabs.remove
+      removeTab: (wc) => { const t = tabOf(wc); if (t) closeTab(t.id); },
+      // each tab reports its group and its place in the tab strip
+      assignTabDetails: (details, wc) => {
+        const t = wcTabs.get(wc.id);
+        if (!t) return;
+        details.groupId = t.groupId != null ? t.groupId : -1;
+        const w = workspaces[t.ws];
+        if (w) details.index = Math.max(0, w.tabIds.indexOf(t.id));
+        details.discarded = false;
+      },
+      // chrome.windows.create: this browser has one window, so the new "window" is a tab
+      createWindow: async (details) => {
+        const urls = [].concat(details && details.url ? details.url : []);
+        if (urls.length) urls.forEach((u) => newTab(String(u))); else newTab();
+        return win;
+      }
+    });
+    // stand-ins for APIs Electron does not have at all (sidePanel, tabGroups), so extensions that call them do not crash
+    const stubs = path.join(__dirname, 'ext-stubs-preload.js');
+    ses.registerPreloadScript({ type: 'service-worker', filePath: stubs });
+    ses.registerPreloadScript({ type: 'frame', filePath: stubs });
+    for (const t of tabs.values()) if (t.view && !t.view.webContents.isDestroyed()) extTrack(t.view.webContents);
+    console.log('[extensions] chrome.tabs, chrome.windows, chrome.contextMenus and related APIs enabled');
+  } catch (e) { extApi = null; console.log('[extensions] browser API support unavailable (run npm install):', e.message); }
+}
+// ---------- what extensions ask for through the preload (src/ext-stubs-preload.js): tab groups, sleeping tabs, downloads ----------
+const CHROME_COLORS = { grey: '#9ca3af', blue: '#3b82f6', red: '#ef4444', yellow: '#eab308', green: '#22c55e', pink: '#ec4899', purple: '#a855f7', cyan: '#06b6d4', orange: '#f59e0b' };
+const colorName = (hex) => Object.keys(CHROME_COLORS).find((k) => CHROME_COLORS[k] === String(hex).toLowerCase()) || 'grey';
+const SLEEP_BASE = 900000;                      // tab ids at or above this are tabs that are unloaded right now
+const globRe = (s) => new RegExp('^' + String(s).replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$', 'i');
+const allGroups = () => workspaces.flatMap((w) => w.groups);
+const groupInfo = (g) => ({ id: g.id, collapsed: !!g.collapsed, color: colorName(g.color), title: g.name || '', windowId: win ? win.id : -1 });
+const tabOfId = (id) => (id >= SLEEP_BASE ? tabs.get(id - SLEEP_BASE) : wcTabs.get(id));
+function extIdOf(e) {
+  let u = '';
+  try { u = (e.senderFrame && e.senderFrame.url) || (e.serviceWorker && (e.serviceWorker.scope || e.serviceWorker.scriptURL)) || ''; } catch {}
+  const m = /^chrome-extension:\/\/([a-p]{32})/.exec(String(u));
+  return m ? m[1] : null;
+}
+function extPerms(id) {
+  try {
+    const ses = session.fromPartition('persist:main');
+    const x = (ses.extensions || ses).getExtension(id);
+    const m = (x && x.manifest) || {};
+    return new Set([...(m.permissions || []), ...(m.host_permissions || [])]);
+  } catch { return new Set(); }
+}
+const canSeeTabs = (p) => p.has('tabs') || p.has('<all_urls>') || [...p].some((x) => /^(\*|https?):\/\/\*\//.test(x));
+// tabs GX Lite has unloaded (idle, or in a collapsed group) have no page to list, so they are described from what we remember about them
+function sleepingTabs(info) {
+  const out = [];
+  if (info.active === true || info.discarded === false || info.pinned === true || info.audible === true || info.muted === true || info.highlighted === true || info.status === 'loading') return out;
+  const pats = info.url === undefined ? null : [].concat(info.url);
+  const title = info.title === undefined ? null : globRe(info.title);
+  for (const w of workspaces) {
+    w.tabIds.forEach((tid, index) => {
+      const t = tabs.get(tid);
+      if (!t || t.view) return;
+      const gid = t.groupId != null ? t.groupId : -1;
+      if (info.groupId !== undefined && info.groupId !== gid) return;
+      if (title && !title.test(t.title || '')) return;
+      if (pats && !pats.some((p) => p === '<all_urls>' || globRe(p).test(t.url))) return;
+      out.push({ id: SLEEP_BASE + t.id, index, windowId: win ? win.id : -1, groupId: gid, highlighted: false, active: false, pinned: false, audible: false, discarded: true, autoDiscardable: true, selected: false, incognito: false, mutedInfo: { muted: false }, status: 'unloaded', title: t.title || '', url: t.url, favIconUrl: t.favicon || '' });
+    });
+  }
+  return out;
+}
+ipcMain.handle('gx:ext', (e, op, p) => {
+  const id = extIdOf(e);
+  if (!id) { console.log('[extensions] ignored a request that did not come from an extension'); throw new Error('Not allowed'); }
+  const perms = extPerms(id);
+  p = p || {};
+  switch (op) {
+    case 'tabs.sleeping': return canSeeTabs(perms) ? sleepingTabs(p) : [];
+    case 'groups.query': {
+      if (!perms.has('tabGroups')) throw new Error("The 'tabGroups' permission is needed.");
+      const title = p.title === undefined ? null : globRe(p.title);
+      return allGroups().map(groupInfo).filter((g) => (p.collapsed === undefined || g.collapsed === p.collapsed) && (!p.color || g.color === p.color) && (!title || title.test(g.title)));
+    }
+    case 'groups.get': {
+      if (!perms.has('tabGroups')) throw new Error("The 'tabGroups' permission is needed.");
+      const g = allGroups().find((x) => x.id === Number(p));
+      if (!g) throw new Error(`No group with id: ${p}.`);
+      return groupInfo(g);
+    }
+    case 'groups.update': {
+      if (!perms.has('tabGroups')) throw new Error("The 'tabGroups' permission is needed.");
+      const g = allGroups().find((x) => x.id === Number(p.id));
+      if (!g) throw new Error(`No group with id: ${p.id}.`);
+      const u = p.props || {};
+      if (typeof u.title === 'string') g.name = u.title.trim().slice(0, 24) || g.name;
+      if (u.color && CHROME_COLORS[u.color]) g.color = CHROME_COLORS[u.color];
+      if (typeof u.collapsed === 'boolean') g.collapsed = u.collapsed;
+      refresh();
+      return groupInfo(g);
+    }
+    case 'tabs.group': {
+      if (!perms.has('tabGroups') && !perms.has('tabs')) throw new Error("The 'tabGroups' permission is needed.");
+      const list = [].concat(p.tabIds === undefined ? [] : p.tabIds).map((n) => tabOfId(Number(n))).filter(Boolean);
+      if (!list.length) throw new Error('No tab with that id.');
+      let gid = p.groupId === undefined || p.groupId === -1 ? null : Number(p.groupId);
+      if (gid != null && !allGroups().some((g) => g.id === gid)) throw new Error(`No group with id: ${gid}.`);
+      gid = groupTab(list[0].id, gid);
+      for (const t of list.slice(1)) groupTab(t.id, gid);
+      return gid;
+    }
+    case 'tabs.ungroup': {
+      if (!perms.has('tabGroups') && !perms.has('tabs')) throw new Error("The 'tabGroups' permission is needed.");
+      for (const n of [].concat(p)) { const t = tabOfId(Number(n)); if (t) ungroupTab(t.id); }
+      return null;
+    }
+    case 'downloads.download': {
+      if (!perms.has('downloads')) throw new Error("The 'downloads' permission is needed.");
+      const url = String(p.url || '');
+      if (!/^(https?|data):/i.test(url)) throw new Error('Unsupported URL.');
+      dlNameHint = p.filename ? path.basename(String(p.filename)) : null;
+      const ses = session.fromPartition('persist:main');
+      if (typeof ses.downloadURL === 'function') ses.downloadURL(url); else focusedPageWc()?.downloadURL(url);
+      return nextDlId;
+    }
+    default: throw new Error('Unknown request.');
+  }
+});
 async function setupExtensions() {
   try {
     extLib = require('electron-chrome-web-store');
     const ses = session.fromPartition('persist:main');
+    setupExtensionApis(ses);   // before any extension is loaded
     await extLib.installChromeWebStore({ session: ses, extensionsPath: path.join(app.getPath('userData'), 'Extensions'), autoUpdate: true });
     console.log(`[extensions] Chrome Web Store enabled (${allExtensions(ses).length} installed)`);
   } catch (e) { extLib = null; console.log('[extensions] unavailable:', e.message); }
@@ -2079,7 +2238,7 @@ function initUpdater() {
   UPDATER.on('download-progress', (p) => { if (updateState?.state === 'downloading') { updateState = { ...updateState, percent: Math.round(p.percent) }; pushState(); } });
   UPDATER.on('update-downloaded', (i) => { console.log(`[update] version ${i.version} downloaded, relaunching`); setUpdate({ state: 'installing', version: i.version }); setTimeout(() => UPDATER.quitAndInstall(true, true), 1500); });
   UPDATER.on('update-not-available', () => { console.log('[update] already up to date'); if (userCheck) setUpdate({ state: 'none' }, 4000); userCheck = false; });
-  UPDATER.on('error', (e) => { console.log('[update] error:', (e && e.message) || e); if (userCheck) setUpdate({ state: 'error' }, 4000); userCheck = false; });
+  UPDATER.on('error', (e) => { console.log('[update] error:', (e && e.message) || e); });   // the rejected check is handled in checkForUpdates, which then asks GitHub directly
   return UPDATER;
 }
 const MAC_HELPER = [
@@ -2114,7 +2273,7 @@ function startUpdaterDownload() {
   const u = updateState;
   if (!UPDATER || !u || u.state !== 'available') return;
   setUpdate({ state: 'downloading', version: u.version, percent: 0 });
-  UPDATER.downloadUpdate().catch((e) => { console.log('[update] download failed:', e.message); setUpdate({ state: 'error', message: e.message }, 8000); });
+  UPDATER.downloadUpdate().catch((e) => { console.log('[update] download failed:', e.message); setUpdate({ state: 'error', reason: 'download', detail: e.message, message: 'The update could not be downloaded: ' + e.message }, 8000); });
 }
 async function downloadTo(url, file, size, digest, onProgress) {
   const res = await net.fetch(url);
@@ -2143,7 +2302,10 @@ async function startMacUpdate() {
   try { fs.accessSync(path.dirname(bundle), fs.constants.W_OK); fs.accessSync(bundle, fs.constants.W_OK); writable = true; } catch {}
   if (!bundle.endsWith('.app') || bundle.includes('/AppTranslocation/') || !writable || !u.asset) {
     setUpdate({ state: 'manual', version: u.version, url: u.url });
-    dialog.showMessageBox(win, { type: 'info', title: 'GX Lite update', message: 'GX Lite cannot replace itself from here', detail: 'Drag GX Lite into your Applications folder and open it from there, or install the new version by hand. The download page will open now.', buttons: ['OK'] });
+    const detail = !u.asset
+      ? `Version ${u.version} on GitHub has no installer for this Mac (${process.arch === 'arm64' ? 'Apple silicon' : 'Intel'}), so it can't be installed automatically. The release page will open now.`
+      : 'Drag GX Lite into your Applications folder and open it from there, or install the new version by hand. The download page will open now.';
+    dialog.showMessageBox(win, { type: 'info', title: 'GX Lite update', message: u.asset ? 'GX Lite cannot replace itself from here' : 'No installer found in this release', detail, buttons: ['OK'] });
     shell.openExternal(u.url);
     return;
   }
@@ -2154,7 +2316,7 @@ async function startMacUpdate() {
     await downloadTo(u.asset.url, dmg, u.asset.size, u.asset.digest, (p) => { if (p !== last) { last = p; updateState = { ...updateState, percent: p }; pushState(); } });
   } catch (e) {
     console.log('[update] download failed:', e.message);
-    setUpdate({ state: 'error' }, 5000);
+    setUpdate({ state: 'error', reason: 'download', detail: e.message, message: 'The update could not be downloaded: ' + e.message }, 8000);
     dialog.showMessageBox(win, { type: 'error', title: 'GX Lite update', message: 'The update could not be downloaded', detail: e.message, buttons: ['OK'] });
     return;
   }
@@ -2176,7 +2338,7 @@ async function startWinUpdate() {
     await downloadTo(u.asset.url, exe, u.asset.size, u.asset.digest, (p) => { if (p !== last) { last = p; updateState = { ...updateState, percent: p }; pushState(); } });
   } catch (e) {
     console.log('[update] download failed:', e.message);
-    setUpdate({ state: 'error' }, 5000);
+    setUpdate({ state: 'error', reason: 'download', detail: e.message, message: 'The update could not be downloaded: ' + e.message }, 8000);
     dialog.showMessageBox(win, { type: 'error', title: 'GX Lite update', message: 'The update could not be downloaded', detail: e.message, buttons: ['OK'] });
     return;
   }
@@ -2186,16 +2348,26 @@ async function startWinUpdate() {
   setTimeout(() => app.quit(), 1500);
 }
 async function checkManual(cfg, userInitiated) {
-  const r = await net.fetch(`https://api.github.com/repos/${cfg.owner}/${cfg.repo}/releases/latest`, { headers: { Accept: 'application/vnd.github+json' } });
-  if (!r.ok) throw new Error('GitHub answered ' + r.status);
+  const why = (kind, msg) => Object.assign(new Error(msg || kind), { kind });
+  let r;
+  try { r = await net.fetch(`https://api.github.com/repos/${cfg.owner}/${cfg.repo}/releases/latest`, { headers: { Accept: 'application/vnd.github+json' } }); }
+  catch (e) { throw why('offline', e.message); }          // the request itself failed: no connection to GitHub
+  // 404 = GitHub has no *published* release to show (none yet, only drafts or pre-releases, or the repo is private). It is not a network problem.
+  if (r.status === 404) { console.log('[update] GitHub has no published release for this repo'); if (userInitiated) setUpdate({ state: 'none', note: 'no-release' }, 6000); return; }
+  if (r.status === 403 || r.status === 429) throw why('rate-limit', 'GitHub answered ' + r.status);
+  if (!r.ok) throw why('http', 'GitHub answered ' + r.status);
   const j = await r.json();
   const v = String(j.tag_name || '').replace(/^v/, '');
   if (!(v && isNewer(v, app.getVersion()))) { console.log('[update] already up to date'); if (userInitiated) setUpdate({ state: 'none' }, 4000); return; }
   console.log(`[update] version ${v} available`);
   const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
   const assets = j.assets || [];
-  const macAsset = assets.find((x) => x.name.endsWith(`-mac-${arch}.dmg`)) || assets.find((x) => x.name.endsWith('.dmg') && x.name.includes(arch));
-  const winAsset = assets.find((x) => x.name.endsWith('-win-x64.exe')) || assets.find((x) => x.name.endsWith('.exe'));
+  const dmgs = assets.filter((x) => /\.dmg$/i.test(x.name));
+  const other = arch === 'x64' ? 'arm64|aarch64' : 'x64|x86_64|intel';
+  const macAsset = dmgs.find((x) => x.name.endsWith(`-mac-${arch}.dmg`)) || dmgs.find((x) => x.name.includes(arch))
+    || dmgs.find((x) => !new RegExp(other, 'i').test(x.name));   // an unlabeled or universal .dmg, but never one built for the other kind of Mac
+  const exes = assets.filter((x) => /\.exe$/i.test(x.name));
+  const winAsset = exes.find((x) => x.name.endsWith('-win-x64.exe')) || exes.find((x) => /x64/i.test(x.name)) || exes[0];
   const a = process.platform === 'win32' ? winAsset : macAsset;
   const st = { state: 'available', version: v, url: j.html_url, notes: String(j.body || '').slice(0, 600), asset: a ? { name: a.name, url: a.browser_download_url, size: a.size, digest: a.digest || '' } : null };
   setUpdate(st);   // the update dialog in the window shows it
@@ -2203,7 +2375,7 @@ async function checkManual(cfg, userInitiated) {
 async function checkForUpdates(userInitiated = false) {
   if (!app.isPackaged) { console.log('[update] skipped (development build)'); if (userInitiated) setUpdate({ state: 'none' }, 4000); return; }
   const cfg = updateConfig();
-  if (!cfg) { console.log('[update] set your GitHub owner and repo in package.json (build.publish) first'); if (userInitiated) setUpdate({ state: 'error' }, 4000); return; }
+  if (!cfg) { console.log('[update] set your GitHub owner and repo in package.json (build.publish) first'); if (userInitiated) setUpdate({ state: 'error', reason: 'config', detail: 'No GitHub repository is set in package.json (build.publish).' }, 6000); return; }
   if (updateState && ['downloading', 'ready', 'installing'].includes(updateState.state)) return;
   if (userInitiated) { userCheck = true; setUpdate({ state: 'checking' }); }
   try {
@@ -2219,7 +2391,7 @@ async function checkForUpdates(userInitiated = false) {
     } else await checkManual(cfg, userInitiated);
   } catch (e) {
     console.log('[update] check failed:', e.message);
-    if (userInitiated) setUpdate({ state: 'error' }, 4000);
+    if (userInitiated) setUpdate({ state: 'error', reason: e.kind || 'unknown', detail: e.message }, 6000);
     userCheck = false;
   }
 }
@@ -2270,12 +2442,13 @@ app.whenReady().then(() => {
   sd.sidebarApps = { ...DEFAULT_SETTINGS.sidebarApps, ...sd.sidebarApps };
   if (!sd.themeV) { sd.accent = DEFAULT_SETTINGS.accent; sd.wallpaper = DEFAULT_SETTINGS.wallpaper; sd.themeV = 2; settingsStore.save(); } // one-time move to the blue theme
   bmStore = makeStore('bookmarks', DEFAULT_BOOKMARKS);
-  if ((bmStore.data.bmV || 0) < 4) {
+  if ((bmStore.data.bmV || 0) < 5) {
     const have = (re) => bmStore.data.items.some((b) => re.test(b.url));
     if (!have(/desmos\.com\/3d/)) bmStore.data.items.push({ id: 'b6', title: '3D Graphing Calculator', url: 'https://www.desmos.com/3d' });
     if (!have(/github\.com/)) bmStore.data.items.push({ id: 'b7', title: 'GitHub', url: 'https://github.com/' });
     if (!have(/spotify\.com/)) bmStore.data.items.push({ id: 'b8', title: 'Spotify', url: 'https://open.spotify.com/' });
-    bmStore.data.bmV = 4; bmStore.save();
+    if (!have(/mail\.google\.com/)) bmStore.data.items.push({ id: 'b9', title: 'Gmail', url: 'https://mail.google.com/' });
+    bmStore.data.bmV = 5; bmStore.save();
   }
   iconStore = makeStore('appicons', { icons: {} });
   sessionStore = makeStore('session', {});
