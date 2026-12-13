@@ -8,6 +8,9 @@
 html,body{margin:0;height:100%;overflow:hidden;background:#0e1424;color:#e8eefc;font:12.5px "Source Code Pro Variable","Source Code Pro",ui-monospace,Menlo,Consolas,monospace;user-select:none}
 .box{box-sizing:border-box;height:100%;display:flex;flex-direction:column;border:1px solid #1f2b4a}
 h1{margin:0;padding:12px 14px 8px;font-size:13px;font-weight:600}
+.head{display:flex;align-items:center;justify-content:space-between}
+#close{width:24px;height:24px;border:0;border-radius:6px;background:none;color:#8191b5;font:20px/24px sans-serif;cursor:pointer}
+#close:hover{background:#16203a;color:#e8eefc}
 #list{flex:1;overflow:auto;padding:0 6px}
 .row{display:flex;align-items:center;gap:10px;height:46px;padding:0 8px;border-radius:8px;cursor:pointer}
 .row:hover{background:#16203a}
@@ -24,7 +27,7 @@ h1{margin:0;padding:12px 14px 8px;font-size:13px;font-weight:600}
 </head>
 <body>
 <div class="box">
-  <h1>Extensions</h1>
+  <div class="head"><h1>Extensions</h1><button id="close" type="button" aria-label="Close extensions" title="Close">×</button></div>
   <div id="list"></div>
   <div class="foot">
     <button id="manage">Manage extensions</button>

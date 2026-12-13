@@ -35,6 +35,7 @@
     { id: 'wikipedia', label: 'Wikipedia', glyph: 'W', color: '#d9d9de', dark: true },
     { id: 'claude', label: 'Claude', glyph: '✺', color: '#c8683f' },
     { id: 'perplexity', label: 'Perplexity', glyph: 'P', color: '#1fa6b8' },
+    { id: 'zai', label: 'Z.ai', glyph: 'Z', color: '#2f9e75' },
     { id: 'github', label: 'GitHub', glyph: 'G', color: '#2b3137', light: true },
     { id: 'spotify', label: 'Spotify', glyph: '♪', color: '#1db954' }
   ];

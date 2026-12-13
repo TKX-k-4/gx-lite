@@ -24,6 +24,7 @@
       list.append(row);
     }
   });
+  document.getElementById('close').onmousedown = (e) => { e.preventDefault(); window.gxm.pick('close'); };
   document.getElementById('manage').onmousedown = (e) => { e.preventDefault(); window.gxm.pick('manage'); };
   document.getElementById('store').onmousedown = (e) => { e.preventDefault(); window.gxm.pick('store'); };
   window.gxm.ready();

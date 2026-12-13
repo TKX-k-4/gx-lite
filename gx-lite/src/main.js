@@ -99,6 +99,7 @@ const APPS = {
   wikipedia: 'https://www.wikipedia.org/',
   claude: 'https://claude.ai/',
   perplexity: 'https://www.perplexity.ai/',
+  zai: 'https://chat.z.ai/',
   github: 'https://github.com/',
   spotify: 'https://open.spotify.com/',
   console: CONSOLE_URL,
@@ -109,7 +110,7 @@ const APPS = {
 const DEFAULT_SETTINGS = {
   accent: '#3b82f6', wallpaper: 'default', wallpaperImage: '', adBlock: true, panelMode: 'split', searchSuggest: true, aiModel: 'gemini-3.8-flash', unloadMinutes: 5, lowMemory: false, terminalOpencode: true, freezeTabs: false, spellcheck: true, savePasswords: true, autofillPasswords: true, autofillProfile: true, saveHistory: true,
   showClock: true, showSpeedDial: true, showBookmarksBar: true,
-  sidebarApps: { discord: true, youtube: true, wikipedia: true, claude: true, perplexity: true, github: true, spotify: true }
+  sidebarApps: { discord: true, youtube: true, wikipedia: true, claude: true, perplexity: true, zai: true, github: true, spotify: true }
 };
 const DEFAULT_BOOKMARKS = { items: [
   { id: 'b1', title: 'YouTube', url: 'https://www.youtube.com/' },
@@ -120,7 +121,8 @@ const DEFAULT_BOOKMARKS = { items: [
   { id: 'b6', title: '3D Graphing Calculator', url: 'https://www.desmos.com/3d' },
   { id: 'b7', title: 'GitHub', url: 'https://github.com/' },
   { id: 'b8', title: 'Spotify', url: 'https://open.spotify.com/' },
-  { id: 'b9', title: 'Gmail', url: 'https://mail.google.com/' }
+  { id: 'b9', title: 'Gmail', url: 'https://mail.google.com/' },
+  { id: 'b10', title: 'Z.ai', url: 'https://chat.z.ai/' }
 ] };
 
 // ---------- tiny JSON store ----------
@@ -162,7 +164,7 @@ let historyStore, secretsStore;
 let vault = null, pendingSave = null, lastPrompt = '';
 let groupsStore = null, extLib = null, extApi = null, extActiveTab = null;
 const extTracked = new WeakSet();
-let extMenuView = null, extPopupView = null, extMenuOpen = false, extShownAt = 0, extRect = null;
+let extMenuView = null, extPopupView = null, extMenuOpen = false, extRect = null;
 let afView = null;
 const af = { items: [], ctx: null, rect: null, tab: null };
 const histIndex = new Map();
@@ -218,7 +220,7 @@ function normalize(input) {
 }
 
 // ---------- sidebar app logos (fetched once, cached on disk) ----------
-const APP_DOMAINS = { discord: 'discord.com', youtube: 'youtube.com', wikipedia: 'wikipedia.org', claude: 'claude.ai', perplexity: 'perplexity.ai', github: 'github.com', spotify: 'open.spotify.com' };
+const APP_DOMAINS = { discord: 'discord.com', youtube: 'youtube.com', wikipedia: 'wikipedia.org', claude: 'claude.ai', perplexity: 'perplexity.ai', zai: 'chat.z.ai', github: 'github.com', spotify: 'open.spotify.com' };
 async function fetchFavicon(domain) {
   try {
     const r = await net.fetch(`https://www.google.com/s2/favicons?domain=${domain}&sz=64`);
@@ -604,6 +606,7 @@ function togglePanel(appId) {
   if (!panels[appId]) {
     prepSession(`persist:app-${appId}`);
     const view = new WebContentsView({ webPreferences: { preload: PRELOAD_TAB, sandbox: true, contextIsolation: true, partition: `persist:app-${appId}` } });
+    view.webContents.on('context-menu', (_e, p) => pageMenu(view.webContents, p, null));
     view.webContents.setWindowOpenHandler(({ url, features }) => {
       if (/width=|height=/.test(features || '')) return { action: 'allow', createWindow: (options) => popupAsTab(options, null, `persist:app-${appId}`) };
       newTab(url); return { action: 'deny' };
@@ -657,7 +660,7 @@ function focusedPageWc() {
   return activeTab()?.view?.webContents;
 }
 function focusedWc() {
-  const cands = [activeTab()?.view?.webContents, panels[activePanel]?.view.webContents, ui];
+  const cands = [extPopupView?.webContents, activeTab()?.view?.webContents, panels[activePanel]?.view.webContents, ui];
   return cands.find((w) => w && !w.isDestroyed() && w.isFocused()) || ui;
 }
 function zoom(delta) {
@@ -703,6 +706,18 @@ function pageMenu(wc, p, tabId) {
   const t = [];
   if (p.linkURL) t.push({ label: 'Open link in new tab', click: () => newTab(p.linkURL, { openerId: tabId }) }, { label: 'Copy link address', click: () => clipboard.writeText(p.linkURL) }, { type: 'separator' });
   if (p.mediaType === 'image' && p.srcURL) t.push({ label: 'Save image as…', click: () => wc.downloadURL(p.srcURL) }, { type: 'separator' });
+  if (p.mediaType === 'video') t.push({ label: 'Picture in Picture', click: () => {
+    const frame = p.frame || wc.mainFrame;
+    const source = JSON.stringify(p.srcURL || '');
+    frame.executeJavaScript(`(() => {
+      const src = ${source};
+      const videos = [...document.querySelectorAll('video')];
+      const video = videos.find((v) => src && (v.currentSrc === src || v.src === src)) ||
+        (document.elementFromPoint(${p.x}, ${p.y}) || {}).closest?.('video') || (videos.length === 1 ? videos[0] : null);
+      if (!video || !video.requestPictureInPicture) throw new Error('No video is available for picture-in-picture');
+      return video.requestPictureInPicture();
+    })()`, true).catch((e) => console.warn('[media] Picture-in-Picture failed:', e.message));
+  } }, { type: 'separator' });
   if (p.isEditable) t.push({ label: 'Cut', click: () => wc.cut() }, { label: 'Copy', click: () => wc.copy() }, { label: 'Paste', click: () => wc.paste() }, { label: 'Select all', click: () => wc.selectAll() }, { type: 'separator' });
   else if (p.selectionText) t.push({ label: 'Copy', click: () => wc.copy() }, { type: 'separator' });
   t.push({ label: 'Back', enabled: wc.navigationHistory.canGoBack(), click: () => navigate(wc, 'back') },
@@ -854,7 +869,7 @@ function createWindow() {
   win.on('leave-full-screen', () => { fsBusy = false; pushState(); applyLayout(); });
   win.once('ready-to-show', () => { if (sessionStore.data.maximized) win.maximize(); win.show(); });
   win.on('close', () => saveSession(true));
-  win.on('blur', () => { afHide(); extHide(); setTimeout(() => { if (dlOpen && dlView && !dlView.webContents.isFocused()) dlHide(); }, 200); });
+  win.on('blur', () => { afHide(); setTimeout(() => { if (dlOpen && dlView && !dlView.webContents.isFocused()) dlHide(); }, 200); });
   win.on('closed', () => app.quit());
   // Windows: mouse back/forward buttons arrive as app commands.
   win.on('app-command', (_e, cmd) => {
@@ -1893,7 +1908,6 @@ function ensureExtMenu() {
   if (extMenuView) return;
   extMenuView = new WebContentsView({ webPreferences: { preload: path.join(__dirname, 'extmenu-preload.js'), sandbox: true, contextIsolation: true } });
   extMenuView.webContents.loadFile(path.join(RENDERER_DIR, 'extmenu.html')).catch(() => {});
-  extMenuView.webContents.on('blur', () => setTimeout(() => { if (extMenuOpen && Date.now() - extShownAt > 500) extHide(); }, 150));
   extMenuView.webContents.on('before-input-event', (_e, input) => { if (input.type === 'keyDown' && input.key === 'Escape') extHide(); });
   win.contentView.addChildView(extMenuView);
   extMenuView.setVisible(false);
@@ -1915,7 +1929,7 @@ function extMenuShow(rect) {
   win.contentView.addChildView(extMenuView);
   extMenuView.setVisible(true);
   extMenuView.webContents.send('extmenu:items', { available: !!extLib, items: items.map((x) => ({ id: x.id, name: x.name, icon: x.icon, hasPopup: !!x.popup, hasOptions: !!x.options })) });
-  extMenuOpen = true; extShownAt = Date.now(); extRect = rect;
+  extMenuOpen = true; extRect = rect;
   extMenuView.webContents.focus();
 }
 function extPopupShow(id) {
@@ -1923,14 +1937,26 @@ function extPopupShow(id) {
   if (!x || !x.popup || !extRect) return;
   if (extMenuView) extMenuView.setVisible(false);
   extMenuOpen = false;
-  const view = new WebContentsView({ webPreferences: { session: session.fromPartition('persist:main'), sandbox: true, contextIsolation: true } });
+  const view = new WebContentsView({ webPreferences: { session: session.fromPartition('persist:main'), preload: path.join(__dirname, 'extpopup-preload.js'), sandbox: true, contextIsolation: true } });
   extPopupView = view;
   const [cw] = win.getContentSize();
   const place = (w, h) => view.setBounds({ x: Math.max(8, Math.min(Math.round(extRect.x + extRect.width - w), cw - w - 8)), y: Math.round(extRect.y + extRect.height + 6), width: w, height: h });
   place(360, 480);
   win.contentView.addChildView(view);
   view.webContents.setWindowOpenHandler(({ url }) => { extHide(); newTab(url); return { action: 'deny' }; });
-  view.webContents.on('blur', () => setTimeout(() => { if (extPopupView === view && Date.now() - extShownAt > 600) extHide(); }, 150));
+  view.webContents.on('context-menu', (_e, p) => {
+    if (!p.isEditable) return;
+    const flags = p.editFlags || {};
+    Menu.buildFromTemplate([
+      { label: 'Undo', enabled: !!flags.canUndo, click: () => view.webContents.undo() },
+      { label: 'Redo', enabled: !!flags.canRedo, click: () => view.webContents.redo() },
+      { type: 'separator' },
+      { label: 'Cut', enabled: !!flags.canCut, click: () => view.webContents.cut() },
+      { label: 'Copy', enabled: !!flags.canCopy, click: () => view.webContents.copy() },
+      { label: 'Paste', enabled: !!flags.canPaste, click: () => view.webContents.paste() },
+      { label: 'Select All', click: () => view.webContents.selectAll() }
+    ]).popup({ window: win });
+  });
   view.webContents.on('before-input-event', (_e, input) => { if (input.type === 'keyDown' && input.key === 'Escape') extHide(); });
   // size the popup to its content, like Chrome does (between 200x100 and 800x600)
   const fit = async () => {
@@ -1939,10 +1965,26 @@ function extPopupShow(id) {
       if (extPopupView === view && sz && sz.w) place(Math.max(200, Math.min(800, sz.w)), Math.max(100, Math.min(600, sz.h)));
     } catch {}
   };
-  view.webContents.on('did-finish-load', () => { setTimeout(fit, 150); setTimeout(fit, 800); view.webContents.focus(); });
+  view.webContents.on('did-finish-load', () => {
+    setTimeout(fit, 150); setTimeout(fit, 800); view.webContents.focus();
+    view.webContents.executeJavaScript(`(() => {
+      if (document.getElementById('__gx-popup-close')) return;
+      const button = document.createElement('button');
+      button.id = '__gx-popup-close';
+      button.type = 'button';
+      button.textContent = '×';
+      button.setAttribute('aria-label', 'Close extension');
+      button.title = 'Close extension';
+      button.style.cssText = 'position:fixed;top:6px;right:6px;z-index:2147483647;width:24px;height:24px;border:0;border-radius:6px;background:rgba(14,20,36,.9);color:#e8eefc;font:20px/24px sans-serif;text-align:center;cursor:pointer;padding:0';
+      button.addEventListener('click', (event) => { event.preventDefault(); event.stopPropagation(); window.gxPopup.close(); });
+      document.documentElement.append(button);
+    })()`).catch(() => {});
+  });
   view.webContents.loadURL(`chrome-extension://${id}/${String(x.popup).replace(/^\//, '')}`).catch(() => {});
-  extShownAt = Date.now();
 }
+ipcMain.on('extpopup:close', (e) => {
+  if (extPopupView?.webContents === e.sender) extHide();
+});
 ipcMain.on('ext:menu', (e, rect) => {
   if (e.sender !== ui || !rect) return;
   if (extMenuOpen || extPopupView) { extHide(); return; }
@@ -1953,7 +1995,8 @@ ipcMain.on('extmenu:ready', () => { if (extMenuOpen && extRect) extMenuShow(extR
 ipcMain.on('extmenu:pick', (e, action, id) => {
   if (!extMenuView || e.sender !== extMenuView.webContents) return;
   id = String(id || '');
-  if (action === 'popup') extPopupShow(id);
+  if (action === 'close') extHide();
+  else if (action === 'popup') extPopupShow(id);
   else if (action === 'options') {
     const x = extList().find((y) => y.id === id);
     extHide();
@@ -2442,13 +2485,14 @@ app.whenReady().then(() => {
   sd.sidebarApps = { ...DEFAULT_SETTINGS.sidebarApps, ...sd.sidebarApps };
   if (!sd.themeV) { sd.accent = DEFAULT_SETTINGS.accent; sd.wallpaper = DEFAULT_SETTINGS.wallpaper; sd.themeV = 2; settingsStore.save(); } // one-time move to the blue theme
   bmStore = makeStore('bookmarks', DEFAULT_BOOKMARKS);
-  if ((bmStore.data.bmV || 0) < 5) {
+  if ((bmStore.data.bmV || 0) < 6) {
     const have = (re) => bmStore.data.items.some((b) => re.test(b.url));
     if (!have(/desmos\.com\/3d/)) bmStore.data.items.push({ id: 'b6', title: '3D Graphing Calculator', url: 'https://www.desmos.com/3d' });
     if (!have(/github\.com/)) bmStore.data.items.push({ id: 'b7', title: 'GitHub', url: 'https://github.com/' });
     if (!have(/spotify\.com/)) bmStore.data.items.push({ id: 'b8', title: 'Spotify', url: 'https://open.spotify.com/' });
     if (!have(/mail\.google\.com/)) bmStore.data.items.push({ id: 'b9', title: 'Gmail', url: 'https://mail.google.com/' });
-    bmStore.data.bmV = 5; bmStore.save();
+    if (!have(/chat\.z\.ai/)) bmStore.data.items.push({ id: 'b10', title: 'Z.ai', url: 'https://chat.z.ai/' });
+    bmStore.data.bmV = 6; bmStore.save();
   }
   iconStore = makeStore('appicons', { icons: {} });
   sessionStore = makeStore('session', {});
