@@ -425,9 +425,8 @@ function wireTab(wc, tab) {
   wc.on('leave-html-full-screen', () => { fsTab = null; win.setFullScreen(false); applyLayout(); });
   wc.on('context-menu', (_e, p) => pageMenu(wc, p, tab.id));
   wc.setWindowOpenHandler(({ url, disposition, features }) => {
-    // Real popups ("Sign in with Google" and similar) need window.opener to finish the login, so they are
-    // allowed, but shown as a normal tab instead of a separate window.
-    if (/width=|height=/.test(features || '')) return { action: 'allow', createWindow: (options) => popupAsTab(options, tab) };
+    // Keep an opener for auth popups so providers can return their result to the original page.
+    if (disposition === 'new-window' || /width=|height=/.test(features || '')) return { action: 'allow', createWindow: (options) => popupAsTab(options, tab) };
     newTab(url, { openerId: tab.id, background: disposition === 'background-tab' });
     return { action: 'deny' };
   });
@@ -607,8 +606,8 @@ function togglePanel(appId) {
     prepSession(`persist:app-${appId}`);
     const view = new WebContentsView({ webPreferences: { preload: PRELOAD_TAB, sandbox: true, contextIsolation: true, partition: `persist:app-${appId}` } });
     view.webContents.on('context-menu', (_e, p) => pageMenu(view.webContents, p, null));
-    view.webContents.setWindowOpenHandler(({ url, features }) => {
-      if (/width=|height=/.test(features || '')) return { action: 'allow', createWindow: (options) => popupAsTab(options, null, `persist:app-${appId}`) };
+    view.webContents.setWindowOpenHandler(({ url, disposition, features }) => {
+      if (disposition === 'new-window' || /width=|height=/.test(features || '')) return { action: 'allow', createWindow: (options) => popupAsTab(options, null, `persist:app-${appId}`) };
       newTab(url); return { action: 'deny' };
     });
     win.contentView.addChildView(view);
