@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, WebContentsView, ipcMain, Menu, MenuItem, session, shell, clipboard, net, screen, safeStorage, dialog, systemPreferences } = require('electron');
+const { app, BrowserWindow, WebContentsView, webContents, ipcMain, Menu, MenuItem, session, shell, clipboard, net, screen, safeStorage, dialog, systemPreferences } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -99,9 +99,10 @@ const APPS = {
   wikipedia: 'https://www.wikipedia.org/',
   claude: 'https://claude.ai/',
   perplexity: 'https://www.perplexity.ai/',
-  zai: 'https://chat.z.ai/',
   github: 'https://github.com/',
   spotify: 'https://open.spotify.com/',
+  zai: 'https://chat.z.ai/',
+  gmail: 'https://mail.google.com/',
   console: CONSOLE_URL,
   terminal: TERMINAL_URL,
   memory: MEMORY_URL
@@ -110,7 +111,7 @@ const APPS = {
 const DEFAULT_SETTINGS = {
   accent: '#3b82f6', wallpaper: 'default', wallpaperImage: '', adBlock: true, panelMode: 'split', searchSuggest: true, aiModel: 'gemini-3.8-flash', unloadMinutes: 5, lowMemory: false, terminalOpencode: true, freezeTabs: false, spellcheck: true, savePasswords: true, autofillPasswords: true, autofillProfile: true, saveHistory: true,
   showClock: true, showSpeedDial: true, showBookmarksBar: true,
-  sidebarApps: { discord: true, youtube: true, wikipedia: true, claude: true, perplexity: true, zai: true, github: true, spotify: true }
+  sidebarApps: { discord: true, youtube: true, wikipedia: true, claude: true, perplexity: true, github: true, spotify: true, zai: true, gmail: true }
 };
 const DEFAULT_BOOKMARKS = { items: [
   { id: 'b1', title: 'YouTube', url: 'https://www.youtube.com/' },
@@ -164,7 +165,7 @@ let historyStore, secretsStore;
 let vault = null, pendingSave = null, lastPrompt = '';
 let groupsStore = null, extLib = null, extApi = null, extActiveTab = null;
 const extTracked = new WeakSet();
-let extMenuView = null, extPopupView = null, extMenuOpen = false, extRect = null;
+let extMenuView = null, extPopupView = null, extBarView = null, extMenuOpen = false, extShownAt = 0, extRect = null;
 let afView = null;
 const af = { items: [], ctx: null, rect: null, tab: null };
 const histIndex = new Map();
@@ -183,6 +184,7 @@ const AD_HOSTS = new Set(('doubleclick.net googlesyndication.com googleadservice
   'adsafeprotected.com doubleverify.com teads.tv zedo.com revcontent.com mgid.com popads.net propellerads.com exoclick.com ' +
   'adcolony.com inmobi.com smaato.net spotxchange.com tapad.com turn.com serving-sys.com adition.com 2mdn.net').split(' '));
 const AD_CSS = 'ins.adsbygoogle,.adsbygoogle,[id^="google_ads_"],[id^="div-gpt-ad"],iframe[src*="doubleclick.net"],iframe[src*="googlesyndication.com"]{display:none!important}';
+const GOOGLE_SETUP_HOSTS = /^(accounts\.google\.com|aistudio\.google\.com|makersuite\.google\.com|ai\.google\.dev|console\.cloud\.google\.com|cloud\.google\.com)$/;
 function isAdHost(host) {
   const parts = host.split('.');
   for (let i = 0; i < parts.length - 1; i++) if (AD_HOSTS.has(parts.slice(i).join('.'))) return true;
@@ -194,6 +196,7 @@ function adHandler(details, cb) {
   try { host = new URL(details.url).hostname; } catch { return cb({}); }
   if (!isAdHost(host)) return cb({});
   const t = wcTabs.get(details.webContentsId);
+  if (t && GOOGLE_SETUP_HOSTS.test(hostOf(t.url))) return cb({});   // Google's account, AI Studio and Cloud pages use these hosts for their own checks
   if (t) { t.blocked = (t.blocked || 0) + 1; pushState(); }
   cb({ cancel: true });
 }
@@ -220,7 +223,7 @@ function normalize(input) {
 }
 
 // ---------- sidebar app logos (fetched once, cached on disk) ----------
-const APP_DOMAINS = { discord: 'discord.com', youtube: 'youtube.com', wikipedia: 'wikipedia.org', claude: 'claude.ai', perplexity: 'perplexity.ai', zai: 'chat.z.ai', github: 'github.com', spotify: 'open.spotify.com' };
+const APP_DOMAINS = { discord: 'discord.com', youtube: 'youtube.com', wikipedia: 'wikipedia.org', claude: 'claude.ai', perplexity: 'perplexity.ai', github: 'github.com', spotify: 'open.spotify.com', zai: 'chat.z.ai', gmail: 'mail.google.com' };
 async function fetchFavicon(domain) {
   try {
     const r = await net.fetch(`https://www.google.com/s2/favicons?domain=${domain}&sz=64`);
@@ -361,6 +364,12 @@ function syncViews() {
   }
   if (resizerView && activePanel) win.contentView.addChildView(resizerView); // keep the drag handle on top
   aiRaise();
+  if (extPopupView) {
+    const vis = !overlayOpen && !fsTab;
+    win.contentView.addChildView(extPopupView);
+    if (extBarView) win.contentView.addChildView(extBarView);
+    extPopupView.setVisible(vis); if (extBarView) extBarView.setVisible(vis);
+  }
 }
 function refresh() { syncViews(); applyLayout(); pushState(); }
 
@@ -425,8 +434,9 @@ function wireTab(wc, tab) {
   wc.on('leave-html-full-screen', () => { fsTab = null; win.setFullScreen(false); applyLayout(); });
   wc.on('context-menu', (_e, p) => pageMenu(wc, p, tab.id));
   wc.setWindowOpenHandler(({ url, disposition, features }) => {
-    // Keep an opener for auth popups so providers can return their result to the original page.
-    if (disposition === 'new-window' || /width=|height=/.test(features || '')) return { action: 'allow', createWindow: (options) => popupAsTab(options, tab) };
+    // Real popups ("Sign in with Google" and similar) need window.opener to finish the login, so they are
+    // allowed, but shown as a normal tab instead of a separate window.
+    if (/width=|height=/.test(features || '')) return { action: 'allow', createWindow: (options) => popupAsTab(options, tab) };
     newTab(url, { openerId: tab.id, background: disposition === 'background-tab' });
     return { action: 'deny' };
   });
@@ -605,11 +615,11 @@ function togglePanel(appId) {
   if (!panels[appId]) {
     prepSession(`persist:app-${appId}`);
     const view = new WebContentsView({ webPreferences: { preload: PRELOAD_TAB, sandbox: true, contextIsolation: true, partition: `persist:app-${appId}` } });
-    view.webContents.on('context-menu', (_e, p) => pageMenu(view.webContents, p, null));
-    view.webContents.setWindowOpenHandler(({ url, disposition, features }) => {
-      if (disposition === 'new-window' || /width=|height=/.test(features || '')) return { action: 'allow', createWindow: (options) => popupAsTab(options, null, `persist:app-${appId}`) };
+    view.webContents.setWindowOpenHandler(({ url, features }) => {
+      if (/width=|height=/.test(features || '')) return { action: 'allow', createWindow: (options) => popupAsTab(options, null, `persist:app-${appId}`) };
       newTab(url); return { action: 'deny' };
     });
+    view.webContents.on('context-menu', (_e, p) => pageMenu(view.webContents, p, null));
     win.contentView.addChildView(view);
     view.webContents.loadURL(APPS[appId]).catch(() => {});
     panels[appId] = { view, lastShown: Date.now() };
@@ -659,7 +669,9 @@ function focusedPageWc() {
   return activeTab()?.view?.webContents;
 }
 function focusedWc() {
-  const cands = [extPopupView?.webContents, activeTab()?.view?.webContents, panels[activePanel]?.view.webContents, ui];
+  const f = webContents.getFocusedWebContents();
+  if (f && !f.isDestroyed()) return f;
+  const cands = [activeTab()?.view?.webContents, panels[activePanel]?.view.webContents, ui];
   return cands.find((w) => w && !w.isDestroyed() && w.isFocused()) || ui;
 }
 function zoom(delta) {
@@ -704,19 +716,20 @@ function openSettings(hash) {
 function pageMenu(wc, p, tabId) {
   const t = [];
   if (p.linkURL) t.push({ label: 'Open link in new tab', click: () => newTab(p.linkURL, { openerId: tabId }) }, { label: 'Copy link address', click: () => clipboard.writeText(p.linkURL) }, { type: 'separator' });
+  if (p.mediaType === 'video') {
+    const z = wc.getZoomFactor ? wc.getZoomFactor() : 1;
+    const js = `(async () => {
+      let v = null; try { const el = document.elementFromPoint(${p.x / z}, ${p.y / z}); v = el && el.closest ? el.closest('video') : null; } catch (e) {}
+      if (!v) v = [...document.querySelectorAll('video')].find((el) => !el.paused) || document.querySelector('video');
+      if (!v) return 'no video';
+      if (document.pictureInPictureElement === v) { await document.exitPictureInPicture(); return 'closed'; }
+      v.disablePictureInPicture = false;
+      await v.requestPictureInPicture();
+      return 'ok';
+    })()`;
+    t.push({ label: 'Picture in picture', click: () => wc.executeJavaScript(js, true).catch((e) => console.log('[pip] failed:', e.message)) }, { type: 'separator' });
+  }
   if (p.mediaType === 'image' && p.srcURL) t.push({ label: 'Save image as…', click: () => wc.downloadURL(p.srcURL) }, { type: 'separator' });
-  if (p.mediaType === 'video') t.push({ label: 'Picture in Picture', click: () => {
-    const frame = p.frame || wc.mainFrame;
-    const source = JSON.stringify(p.srcURL || '');
-    frame.executeJavaScript(`(() => {
-      const src = ${source};
-      const videos = [...document.querySelectorAll('video')];
-      const video = videos.find((v) => src && (v.currentSrc === src || v.src === src)) ||
-        (document.elementFromPoint(${p.x}, ${p.y}) || {}).closest?.('video') || (videos.length === 1 ? videos[0] : null);
-      if (!video || !video.requestPictureInPicture) throw new Error('No video is available for picture-in-picture');
-      return video.requestPictureInPicture();
-    })()`, true).catch((e) => console.warn('[media] Picture-in-Picture failed:', e.message));
-  } }, { type: 'separator' });
   if (p.isEditable) t.push({ label: 'Cut', click: () => wc.cut() }, { label: 'Copy', click: () => wc.copy() }, { label: 'Paste', click: () => wc.paste() }, { label: 'Select all', click: () => wc.selectAll() }, { type: 'separator' });
   else if (p.selectionText) t.push({ label: 'Copy', click: () => wc.copy() }, { type: 'separator' });
   t.push({ label: 'Back', enabled: wc.navigationHistory.canGoBack(), click: () => navigate(wc, 'back') },
@@ -868,7 +881,7 @@ function createWindow() {
   win.on('leave-full-screen', () => { fsBusy = false; pushState(); applyLayout(); });
   win.once('ready-to-show', () => { if (sessionStore.data.maximized) win.maximize(); win.show(); });
   win.on('close', () => saveSession(true));
-  win.on('blur', () => { afHide(); setTimeout(() => { if (dlOpen && dlView && !dlView.webContents.isFocused()) dlHide(); }, 200); });
+  win.on('blur', () => { afHide(); extHide(); setTimeout(() => { if (dlOpen && dlView && !dlView.webContents.isFocused()) dlHide(); }, 200); });
   win.on('closed', () => app.quit());
   // Windows: mouse back/forward buttons arrive as app commands.
   win.on('app-command', (_e, cmd) => {
@@ -1199,6 +1212,7 @@ function ensureAi() {
   try { aiView.setBorderRadius(12); } catch {}
   aiView.webContents.loadFile(path.join(RENDERER_DIR, 'assistant.html')).catch(() => {});
   aiView.webContents.on('before-input-event', (_e, input) => { if (input.type === 'keyDown' && input.key === 'Escape') aiHide(); });
+  aiView.webContents.on('context-menu', (_e, p) => miniMenu(aiView.webContents, p));
   win.contentView.addChildView(aiView);
   aiView.setVisible(false);
 }
@@ -1360,6 +1374,7 @@ ipcMain.on('ai:retry', (e) => {
 });
 ipcMain.on('ai:close', (e) => { if (fromAi(e)) aiHide(); });
 ipcMain.on('ai:settings', (e) => { if (fromAi(e)) { aiHide(); openSettings('ai'); } });
+ipcMain.on('ai:get-key', (e) => { if (isInternal(e) || fromAi(e)) shell.openExternal('https://aistudio.google.com/apikey'); });
 ipcMain.on('ai:gemini-site', (e) => { if (fromAi(e)) { aiHide(); summarizeViaGemini(); } });
 ipcMain.handle('ai:status', (e) => (isInternal(e) ? { hasKey: !!getApiKey(), canStore: safeStorage.isEncryptionAvailable() } : null));
 ipcMain.handle('ai:set-key', async (e, k) => {
@@ -1907,17 +1922,15 @@ function ensureExtMenu() {
   if (extMenuView) return;
   extMenuView = new WebContentsView({ webPreferences: { preload: path.join(__dirname, 'extmenu-preload.js'), sandbox: true, contextIsolation: true } });
   extMenuView.webContents.loadFile(path.join(RENDERER_DIR, 'extmenu.html')).catch(() => {});
+  extMenuView.webContents.on('blur', () => setTimeout(() => { if (extMenuOpen && Date.now() - extShownAt > 500) extHide(); }, 150));
   extMenuView.webContents.on('before-input-event', (_e, input) => { if (input.type === 'keyDown' && input.key === 'Escape') extHide(); });
   win.contentView.addChildView(extMenuView);
   extMenuView.setVisible(false);
 }
-function extHide() {
+function extHide(closePopup = false) {   // hides the extensions list; an open extension popup only closes when asked to
   extMenuOpen = false;
   if (extMenuView) extMenuView.setVisible(false);
-  if (extPopupView) {
-    const v = extPopupView; extPopupView = null;
-    try { win.contentView.removeChildView(v); v.webContents.close(); } catch {}
-  }
+  if (closePopup) extPopupClose();
 }
 function extMenuShow(rect) {
   ensureExtMenu();
@@ -1928,35 +1941,47 @@ function extMenuShow(rect) {
   win.contentView.addChildView(extMenuView);
   extMenuView.setVisible(true);
   extMenuView.webContents.send('extmenu:items', { available: !!extLib, items: items.map((x) => ({ id: x.id, name: x.name, icon: x.icon, hasPopup: !!x.popup, hasOptions: !!x.options })) });
-  extMenuOpen = true; extRect = rect;
+  extMenuOpen = true; extShownAt = Date.now(); extRect = rect;
   extMenuView.webContents.focus();
 }
+const EXT_BAR_H = 30;
+function extPopupClose() {
+  const v = extPopupView, b = extBarView;
+  extPopupView = null; extBarView = null;
+  for (const x of [v, b]) if (x) { try { win.contentView.removeChildView(x); x.webContents.close(); } catch {} }
+}
+// a small menu for places that are not web pages (the extension popup, the assistant): links and cut/copy/paste
+function miniMenu(wc, p) {
+  const t = [];
+  if (p.linkURL && /^https?:/i.test(p.linkURL)) t.push({ label: 'Open link in new tab', click: () => newTab(p.linkURL) }, { label: 'Copy link address', click: () => clipboard.writeText(p.linkURL) }, { type: 'separator' });
+  if (p.isEditable) t.push({ label: 'Cut', click: () => wc.cut() }, { label: 'Copy', click: () => wc.copy() }, { label: 'Paste', click: () => wc.paste() }, { label: 'Select all', click: () => wc.selectAll() });
+  else if (p.selectionText) t.push({ label: 'Copy', click: () => wc.copy() });
+  while (t.length && t[t.length - 1].type === 'separator') t.pop();
+  if (t.length) Menu.buildFromTemplate(t).popup({ window: win });
+}
+// The popup stays open when you click elsewhere or switch tabs. Close it with the X, Escape, or the extensions button.
 function extPopupShow(id) {
   const x = extList().find((y) => y.id === id);
   if (!x || !x.popup || !extRect) return;
+  extPopupClose();
   if (extMenuView) extMenuView.setVisible(false);
   extMenuOpen = false;
-  const view = new WebContentsView({ webPreferences: { session: session.fromPartition('persist:main'), preload: path.join(__dirname, 'extpopup-preload.js'), sandbox: true, contextIsolation: true } });
-  extPopupView = view;
+  const view = new WebContentsView({ webPreferences: { session: session.fromPartition('persist:main'), sandbox: true, contextIsolation: true } });
+  const bar = new WebContentsView({ webPreferences: { preload: path.join(__dirname, 'extbar-preload.js'), sandbox: true, contextIsolation: true } });
+  extPopupView = view; extBarView = bar;
   const [cw] = win.getContentSize();
-  const place = (w, h) => view.setBounds({ x: Math.max(8, Math.min(Math.round(extRect.x + extRect.width - w), cw - w - 8)), y: Math.round(extRect.y + extRect.height + 6), width: w, height: h });
+  const place = (w, h) => {
+    const bx = Math.max(8, Math.min(Math.round(extRect.x + extRect.width - w), cw - w - 8)), by = Math.round(extRect.y + extRect.height + 6);
+    bar.setBounds({ x: bx, y: by, width: w, height: EXT_BAR_H });
+    view.setBounds({ x: bx, y: by + EXT_BAR_H, width: w, height: h });
+  };
   place(360, 480);
   win.contentView.addChildView(view);
-  view.webContents.setWindowOpenHandler(({ url }) => { extHide(); newTab(url); return { action: 'deny' }; });
-  view.webContents.on('context-menu', (_e, p) => {
-    if (!p.isEditable) return;
-    const flags = p.editFlags || {};
-    Menu.buildFromTemplate([
-      { label: 'Undo', enabled: !!flags.canUndo, click: () => view.webContents.undo() },
-      { label: 'Redo', enabled: !!flags.canRedo, click: () => view.webContents.redo() },
-      { type: 'separator' },
-      { label: 'Cut', enabled: !!flags.canCut, click: () => view.webContents.cut() },
-      { label: 'Copy', enabled: !!flags.canCopy, click: () => view.webContents.copy() },
-      { label: 'Paste', enabled: !!flags.canPaste, click: () => view.webContents.paste() },
-      { label: 'Select All', click: () => view.webContents.selectAll() }
-    ]).popup({ window: win });
-  });
-  view.webContents.on('before-input-event', (_e, input) => { if (input.type === 'keyDown' && input.key === 'Escape') extHide(); });
+  win.contentView.addChildView(bar);
+  bar.webContents.loadFile(path.join(RENDERER_DIR, 'extbar.html'), { hash: encodeURIComponent(x.name || 'Extension') }).catch(() => {});
+  view.webContents.setWindowOpenHandler(({ url }) => { newTab(url); return { action: 'deny' }; });
+  view.webContents.on('context-menu', (_e, p) => miniMenu(view.webContents, p));
+  view.webContents.on('before-input-event', (_e, input) => { if (input.type === 'keyDown' && input.key === 'Escape' && extPopupView === view) extPopupClose(); });
   // size the popup to its content, like Chrome does (between 200x100 and 800x600)
   const fit = async () => {
     try {
@@ -1964,29 +1989,14 @@ function extPopupShow(id) {
       if (extPopupView === view && sz && sz.w) place(Math.max(200, Math.min(800, sz.w)), Math.max(100, Math.min(600, sz.h)));
     } catch {}
   };
-  view.webContents.on('did-finish-load', () => {
-    setTimeout(fit, 150); setTimeout(fit, 800); view.webContents.focus();
-    view.webContents.executeJavaScript(`(() => {
-      if (document.getElementById('__gx-popup-close')) return;
-      const button = document.createElement('button');
-      button.id = '__gx-popup-close';
-      button.type = 'button';
-      button.textContent = '×';
-      button.setAttribute('aria-label', 'Close extension');
-      button.title = 'Close extension';
-      button.style.cssText = 'position:fixed;top:6px;right:6px;z-index:2147483647;width:24px;height:24px;border:0;border-radius:6px;background:rgba(14,20,36,.9);color:#e8eefc;font:20px/24px sans-serif;text-align:center;cursor:pointer;padding:0';
-      button.addEventListener('click', (event) => { event.preventDefault(); event.stopPropagation(); window.gxPopup.close(); });
-      document.documentElement.append(button);
-    })()`).catch(() => {});
-  });
+  view.webContents.on('did-finish-load', () => { setTimeout(fit, 150); setTimeout(fit, 800); view.webContents.focus(); });
   view.webContents.loadURL(`chrome-extension://${id}/${String(x.popup).replace(/^\//, '')}`).catch(() => {});
+  extShownAt = Date.now();
 }
-ipcMain.on('extpopup:close', (e) => {
-  if (extPopupView?.webContents === e.sender) extHide();
-});
+ipcMain.on('extbar:close', (e) => { if (extBarView && e.sender === extBarView.webContents) extPopupClose(); });
 ipcMain.on('ext:menu', (e, rect) => {
   if (e.sender !== ui || !rect) return;
-  if (extMenuOpen || extPopupView) { extHide(); return; }
+  if (extMenuOpen || extPopupView) { extHide(true); return; }
   afHide(); omniHide();
   extMenuShow(rect);
 });
@@ -1994,8 +2004,7 @@ ipcMain.on('extmenu:ready', () => { if (extMenuOpen && extRect) extMenuShow(extR
 ipcMain.on('extmenu:pick', (e, action, id) => {
   if (!extMenuView || e.sender !== extMenuView.webContents) return;
   id = String(id || '');
-  if (action === 'close') extHide();
-  else if (action === 'popup') extPopupShow(id);
+  if (action === 'popup') extPopupShow(id);
   else if (action === 'options') {
     const x = extList().find((y) => y.id === id);
     extHide();
@@ -2490,7 +2499,7 @@ app.whenReady().then(() => {
     if (!have(/github\.com/)) bmStore.data.items.push({ id: 'b7', title: 'GitHub', url: 'https://github.com/' });
     if (!have(/spotify\.com/)) bmStore.data.items.push({ id: 'b8', title: 'Spotify', url: 'https://open.spotify.com/' });
     if (!have(/mail\.google\.com/)) bmStore.data.items.push({ id: 'b9', title: 'Gmail', url: 'https://mail.google.com/' });
-    if (!have(/chat\.z\.ai/)) bmStore.data.items.push({ id: 'b10', title: 'Z.ai', url: 'https://chat.z.ai/' });
+    if (!have(/(^|\/\/|\.)z\.ai/)) bmStore.data.items.push({ id: 'b10', title: 'Z.ai', url: 'https://chat.z.ai/' });
     bmStore.data.bmV = 6; bmStore.save();
   }
   iconStore = makeStore('appicons', { icons: {} });

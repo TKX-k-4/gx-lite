@@ -41,7 +41,7 @@
         e.append(chips);
         if (!st.hasKey) {
           const k = el('div', 'er', 'Add your free Gemini API key to turn this on.');
-          const row = el('div', 'row'); row.append(btn('Add API key', 'pri', () => window.gxa.openSettings()), btn('Use the Gemini website', '', () => window.gxa.geminiSite()));
+          const row = el('div', 'row'); row.append(btn('Get a free key', 'pri', () => window.gxa.getKey()), btn('Add API key', '', () => window.gxa.openSettings()), btn('Use the Gemini website', '', () => window.gxa.geminiSite()));
           k.append(row); e.append(k);
         }
         msgs.append(e);

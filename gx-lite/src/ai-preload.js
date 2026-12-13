@@ -13,5 +13,6 @@ contextBridge.exposeInMainWorld('gxa', {
   retry: () => ipcRenderer.send('ai:retry'),
   close: () => ipcRenderer.send('ai:close'),
   openSettings: () => ipcRenderer.send('ai:settings'),
-  geminiSite: () => ipcRenderer.send('ai:gemini-site')
+  geminiSite: () => ipcRenderer.send('ai:gemini-site'),
+  getKey: () => ipcRenderer.send('ai:get-key')
 });

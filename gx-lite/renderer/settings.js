@@ -61,6 +61,7 @@
   };
   $('#ai-clear').onclick = async () => { await window.gx.clearApiKey(); await aiRefresh(); };
   aiRefresh();
+  $('#ai-getkey').onclick = () => window.gx.getKeyPage();
   // ---------- updates ----------
   let updPoll = null;
   function showUpdate(r) {
