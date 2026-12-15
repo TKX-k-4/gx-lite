@@ -17,6 +17,7 @@
   <section>
     <h2>Appearance</h2>
     <div class="row"><span>Accent colour</span><input type="color" id="accent"></div>
+    <div class="row"><div><div>Tab bar</div><div class="sub">Horizontal tabs along the top, or vertical tabs in a column on the left (long titles stay readable and many tabs fit). In the vertical column, the arrow button collapses it to icons. Shortcut: Ctrl/Cmd+Shift+,</div></div><select id="tabLayout" class="sel"><option value="horizontal">Horizontal (top)</option><option value="vertical">Vertical (left)</option></select></div>
     <div class="row"><div><div>Ad blocker</div><div class="sub">Blocks known ad and tracking servers and hides Google ad slots.</div></div><input type="checkbox" class="tg" id="adblock"></div>
     <div class="row"><div><div>Bookmarks bar</div><div class="sub">Show your bookmarks under the address bar.</div></div><input type="checkbox" class="tg" id="bar"></div>
   </section>
@@ -42,6 +43,7 @@
     <div class="row"><div><div>Unload idle tabs after</div><div class="sub">Background tabs you have not looked at free their memory and reload when you click them. Tabs playing audio are never unloaded.</div></div><select id="unload" class="sel"><option value="1">1 minute</option><option value="2">2 minutes</option><option value="5">5 minutes</option><option value="10">10 minutes</option><option value="15">15 minutes</option><option value="30">30 minutes</option><option value="0">Never</option></select></div>
     <div class="row"><div><div>Low-memory mode (experimental)</div><div class="sub">Shares processes between tabs and turns on Chromium's low-end mode. Uses less memory but may feel less smooth. Restart the browser after changing it.</div></div><input type="checkbox" class="tg" id="lowmem"></div>
     <div class="row"><div><div>Freeze background tabs (experimental)</div><div class="sub">After 30 seconds out of view, a tab keeps its place but stops running scripts, which saves CPU and battery. Tabs playing audio are never frozen. Pages that rely on live connections may reconnect when you return.</div></div><input type="checkbox" class="tg" id="freeze"></div>
+    <div class="row"><div><div>Adaptive bandwidth</div><div class="sub">Like Twitch lowering quality when you are not watching: the tab you are looking at gets full speed, background tabs are slowed (about 250 KB/s), and everything is slowed more while the window is idle (minimized, unfocused for 30 s, or no keyboard/mouse for 3 min). Tabs playing sound and all tabs during a download are never slowed.</div></div><input type="checkbox" class="tg" id="adaptiveBw"></div>
     <div class="row"><div><div>Spell check</div><div class="sub">Underlines misspelled words in text boxes. Turning it off saves a little memory. Applies to tabs opened afterwards.</div></div><input type="checkbox" class="tg" id="spell"></div>
   </section>
   <section id="passwords">

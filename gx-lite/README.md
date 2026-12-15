@@ -66,6 +66,16 @@ Updates are skipped when running with `npm start`.
 ## Chromium plan
 `chromium-plan/` holds the plan and build scripts for the future "shave Chromium" browser. It is not part of the installer.
 
+## What's new in 0.3.1
+- **Vertical tabs:** Settings > Tab bar > Vertical (left), or Ctrl/Cmd+Shift+, . The tab strip moves into a column next to the sidebar; the arrow button collapses it to icons. Drag to reorder and to group works in both layouts.
+- **Pin tab** (tab menu): pinned tabs sit first, icon-only, and are remembered after a restart.
+- **Speaker icon** on tabs that play sound; click it to mute or unmute.
+- **Save Page As** (Ctrl/Cmd+S) and **Print** (Ctrl/Cmd+P); double-click empty space in the vertical column for a new tab.
+- **Less lag:** state updates are lighter (bookmarks and app icons are only sent when they change, fewer pushes per second, no repeated work for background tabs) and the tab strip, sidebar and bookmarks bar are only redrawn when something actually changed.
+- **Adaptive bandwidth** (Settings > Performance): full speed for the tab you are looking at, background tabs slowed to ~250 KB/s, everything slowed more while the window is idle. Tabs playing sound and downloads are never slowed. Can be turned off.
+- **Vertical tabs toggle:** a clear panel button at the top of the column switches between icons only and icons with titles.
+- **Import fix:** tab group importers no longer crash with "reading 'id'" (the window object's tab list is rebuilt).
+
 ## What's new in 0.3.0
 - **Keep this tab loaded:** right-click a tab. The tab stays loaded (never unloaded, frozen or put to sleep, also after a restart) and turns a lighter navy blue.
 - **Pi in the terminal:** Settings > Terminal > Start with > Pi. First run offers to install Pi, then (once) the most used extensions (`pi-mcp-adapter`, `pi-web-access`, `pi-subagents`) and Playwright (the Playwright MCP server through the adapter, plus its Chromium). The **Pi setup** button repeats that any time. See `pi/README.md`.

@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('gx', {
   newTab: () => send('tab:new'),
   activate: (id) => send('tab:activate', id),
   closeTab: (id) => send('tab:close', id),
+  muteTab: (id) => send('tab:mute', id),
   moveTab: (id, beforeId, gid) => send('tab:move', id, beforeId, gid),
   tabMenu: (id) => send('tab:menu', id),
   groupMenu: (id) => send('group:menu', id),

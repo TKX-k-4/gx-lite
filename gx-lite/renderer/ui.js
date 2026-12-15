@@ -25,6 +25,9 @@
     tlfsx: '<path d="M10 14H5m5 0v5m0-5L4 20M14 10h5m-5 0V5m0 5l6-6"/>',
     tlfs: '<path d="M5 19V9m0 10h10M19 5v10m0-10H9"/>',
     download: '<path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/>',
+    volume: '<path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>',
+    mute: '<path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M22 9l-6 6M16 9l6 6"/>',
+    sidebar: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
     sparkle: '<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3zM19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15z"/>'
   };
   const FILLED = new Set(['download', 'puzzle']);   // Google Material glyphs are solid shapes, the rest are outlines
@@ -49,7 +52,9 @@
   const cur = () => ws().tabs.find((t) => t.id === ws().activeTabId);
 
   // static icons
-  const setIcon = (sel, n) => { $(sel).innerHTML = svg(n); };
+  const setIcon = (sel, n) => { setHTML($(sel), svg(n)); };
+  // state arrives up to 30 times a second while pages load: only touch the DOM when the markup really changed
+  function setHTML(el, html) { if (el.__h === html) return; el.__h = html; el.innerHTML = html; }
   setIcon('#btn-downloads', 'download');
   setIcon('#btn-newtab', 'plus'); setIcon('#btn-tabsearch', 'chevron');
   setIcon('#btn-back', 'back'); setIcon('#btn-fwd', 'fwd'); setIcon('#btn-star', 'star');
@@ -66,6 +71,7 @@
   function render() {
     if (!S) return;
     document.documentElement.style.setProperty('--accent', S.settings.accent);
+    applyTabLayout();
     if (!renaming && !dragging) renderTabs();
     renderDownloads();
     renderUpdateModal();
@@ -153,13 +159,38 @@
     if (f === lastFs) return;
     lastFs = f;
     const b = document.querySelector('.tl-fs');
-    if (b) { b.innerHTML = svg(f ? 'tlfsx' : 'tlfs'); b.title = f ? 'Exit full screen' : 'Full screen'; }
+    if (b) { setHTML(b, svg(f ? 'tlfsx' : 'tlfs')); b.title = f ? 'Exit full screen' : 'Full screen'; }
   }
 
   function textOn(hex) {
     const n = parseInt(hex.slice(1), 16);
     return (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) > 150 ? '#111' : '#fff';
   }
+
+  // Horizontal: the tab strip sits in the top bar. Vertical: the same element moves into its own column on the left
+  // (so clicks, drag and the context menu keep working), together with the new-tab and search buttons.
+  let tabLayoutNow = 'horizontal';
+  function applyTabLayout() {
+    const want = S.settings.tabLayout === 'vertical' ? 'vertical' : 'horizontal';
+    const v = want === 'vertical';
+    document.body.classList.toggle('vcompact', v && !!S.settings.vtabsCompact);
+    if (want === tabLayoutNow) return;
+    tabLayoutNow = want;
+    document.body.classList.toggle('vtabs', v);
+    $('#vtabs').hidden = !v;
+    if (v) {
+      $('#vt-list').appendChild($('#tabs'));
+      const head = $('#vt-head'), spacer = head.querySelector('#vt-spacer') || Object.assign(document.createElement('div'), { id: 'vt-spacer' });
+      head.append(spacer, $('#btn-newtab'), $('#btn-tabsearch'));      // toggle first, then new tab and search
+    } else {
+      $('#topbar').insertBefore($('#tabs'), $('#drag'));
+      $('#topbar').insertBefore($('#btn-newtab'), $('#drag'));
+      $('#topbar').insertBefore($('#btn-tabsearch'), $('#drag'));
+    }
+    requestAnimationFrame(() => reportLayout(true));        // the page area moved: tell the main process
+  }
+  $('#vt-compact').onclick = () => gx.setSettings({ vtabsCompact: !S.settings.vtabsCompact });
+  $('#vt-list').addEventListener('dblclick', (e) => { if (e.target === $('#vt-list') || e.target === $('#tabs')) gx.newTab(); });   // empty space: new tab, like Chrome
 
   function renderTabs() {
     const w = ws();
@@ -172,26 +203,28 @@
       }
       if (g?.collapsed && t.id !== w.activeTabId) continue;
       const fav = t.loading ? '<span class="fav spin"></span>' : t.favicon ? `<img class="fav" src="${esc(t.favicon)}" alt="">` : '<span class="fav ph"></span>';
-      html += `<div class="tab${t.id === w.activeTabId ? ' active' : ''}${t.discarded ? ' discarded' : ''}${t.keep ? ' keep' : ''}" data-id="${t.id}" data-gid="${t.groupId ?? ''}"${g ? ` style="--gc:${esc(g.color)}"` : ''} title="${esc(t.title)}">${fav}<span class="tab-title">${esc(t.title)}</span><button class="tab-close" data-close="${t.id}" title="Close tab">${svg('x')}</button></div>`;
+      html += `<div class="tab${t.id === w.activeTabId ? ' active' : ''}${t.discarded ? ' discarded' : ''}${t.keep ? ' keep' : ''}${t.pinned ? ' pinned' : ''}" data-id="${t.id}" data-gid="${t.groupId ?? ''}"${g ? ` style="--gc:${esc(g.color)}"` : ''} title="${esc(t.title)}">${fav}<span class="tab-title">${esc(t.title)}</span>${t.audible || t.muted ? `<button class="tab-audio${t.muted ? ' muted' : ''}" data-mute="${t.id}" title="${t.muted ? 'Unmute tab' : 'Mute tab'}">${svg(t.muted ? 'mute' : 'volume')}</button>` : ''}<button class="tab-close" data-close="${t.id}" title="Close tab">${svg('x')}</button></div>`;
     }
-    $('#tabs').innerHTML = html;
+    setHTML($('#tabs'), html);
+    const cb = $('#vt-compact');
+    if (cb) { setHTML(cb, svg('sidebar')); const c = !!S.settings.vtabsCompact; cb.title = c ? 'Show tab titles (expand)' : 'Show icons only (collapse)'; cb.setAttribute('aria-label', cb.title); cb.classList.toggle('on', c); }
   }
 
   function renderWs() {
-    $('#ws').innerHTML = S.workspaces.map((w, i) =>
-      `<button class="sb-btn ws-btn${i === S.activeWs ? ' active' : ''}${w.tabs.length ? ' has' : ''}" data-ws="${i}" title="${esc(w.name)}">${i + 1}</button>`).join('');
+    setHTML($('#ws'), S.workspaces.map((w, i) =>
+      `<button class="sb-btn ws-btn${i === S.activeWs ? ' active' : ''}${w.tabs.length ? ' has' : ''}" data-ws="${i}" title="${esc(w.name)}">${i + 1}</button>`).join(''));
   }
 
   function renderApps() {
-    $('#apps').innerHTML = APPS.filter((a) => S.settings.sidebarApps[a.id]).map((a) =>
-      `<button class="sb-btn${S.activePanel === a.id ? ' active' : ''}" data-app="${a.id}" title="${a.label}">${S.appIcons && S.appIcons[a.id] ? `<img class="app-icon${a.light ? ' light' : ''}" src="${S.appIcons[a.id]}" alt="">` : `<span class="glyph" style="background:${a.color};${a.dark ? 'color:#222' : ''}">${a.glyph}</span>`}</button>`).join('');
+    setHTML($('#apps'), APPS.filter((a) => S.settings.sidebarApps[a.id]).map((a) =>
+      `<button class="sb-btn${S.activePanel === a.id ? ' active' : ''}" data-app="${a.id}" title="${a.label}">${S.appIcons && S.appIcons[a.id] ? `<img class="app-icon${a.light ? ' light' : ''}" src="${S.appIcons[a.id]}" alt="">` : `<span class="glyph" style="background:${a.color};${a.dark ? 'color:#222' : ''}">${a.glyph}</span>`}</button>`).join(''));
   }
 
   function renderToolbar() {
     const t = cur();
     $('#btn-back').disabled = !t?.canGoBack;
     $('#btn-fwd').disabled = !t?.canGoForward;
-    $('#btn-reload').innerHTML = svg(t?.loading ? 'x' : 'reload');
+    setHTML($('#btn-reload'), svg(t?.loading ? 'x' : 'reload'));
     $('#btn-reload').title = t?.loading ? 'Stop' : 'Reload';
     const switched = t?.id !== lastTabId;
     lastTabId = t?.id;
@@ -200,7 +233,7 @@
     const blockOn = !!S.settings.adBlock, n = t?.blocked || 0;
     $('#btn-shield').classList.toggle('on', blockOn);
     $('#btn-shield').title = blockOn ? `Ad blocker on${n ? ` (${n} blocked on this page)` : ''}. Click to turn off` : 'Ad blocker off. Click to turn on';
-    $('#btn-shield').innerHTML = svg('shield') + (blockOn && n ? `<i class="badge">${n > 99 ? '99+' : n}</i>` : '');
+    setHTML($('#btn-shield'), svg('shield') + (blockOn && n ? `<i class="badge">${n > 99 ? '99+' : n}</i>` : ''));
     $('#btn-star').classList.toggle('on', !!t && S.bookmarks.some((b) => b.url === t.url));
   }
 
@@ -213,7 +246,7 @@
     const marks = S.bookmarks.length ? S.bookmarks.map((b) =>
       `<div class="bm" data-id="${esc(b.id)}" title="${esc(b.url)}">${b.favicon ? `<img class="fav${/github\.com/.test(b.url) ? ' light' : ''}" src="${esc(b.favicon)}" alt="">` : '<span class="fav ph"></span>'}<span>${esc(b.title)}</span></div>`).join('')
       : '<span class="bm-empty">Star a page to add it here</span>';
-    el.innerHTML = groups + (groups && S.bookmarks.length ? '<div class="sgsep"></div>' : '') + marks;
+    setHTML(el, groups + (groups && S.bookmarks.length ? '<div class="sgsep"></div>' : '') + marks);
   }
 
   // ---------- tabs ----------
@@ -229,6 +262,8 @@
       } else lastChip = { gid, t: now };
       return;
     }
+    const mu = e.target.closest('[data-mute]');
+    if (mu) { gx.muteTab(+mu.dataset.mute); return; }
     const c = e.target.closest('[data-close]');
     if (c) { gx.closeTab(+c.dataset.close); return; }
     const t = e.target.closest('.tab');
@@ -243,6 +278,7 @@
   $('#btn-newtab').onclick = () => gx.newTab();
 
   function startRename(chip) {
+    $('#tabs').__h = null;
     const gid = +chip.dataset.g;
     const g = ws().groups.find((x) => x.id === gid);
     if (!g || renaming) return;
@@ -258,20 +294,22 @@
 
   // ---------- drag tabs: reorder, join a group, leave a group ----------
   const GAP = 2;
+  const vert = () => document.body.classList.contains('vtabs');
+  const tr = (d) => (vert() ? `translate3d(0,${d}px,0)` : `translate3d(${d}px,0,0)`);
   const grpOf = (el) => (!el ? null : el.dataset.g ? +el.dataset.g : el.dataset.gid ? +el.dataset.gid : null);
 
   $('#tabs').addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || renaming) return;
     const el = e.target.closest('.tab');
     if (!el || e.target.closest('[data-close]')) return;
-    drag = { el, id: +el.dataset.id, startX: e.clientX, active: false, target: null, key: '', raf: 0, dx: 0 };
+    drag = { el, id: +el.dataset.id, startX: vert() ? e.clientY : e.clientX, active: false, target: null, key: '', raf: 0, dx: 0 };
   });
   window.addEventListener('pointermove', (e) => {
     if (!drag) return;
-    const dx = e.clientX - drag.startX;
+    const dx = (vert() ? e.clientY : e.clientX) - drag.startX;
     if (!drag.active) { if (Math.abs(dx) < 5) return; beginDrag(); }
     drag.dx = dx;
-    drag.el.style.transform = `translate3d(${dx}px,0,0)`;           // follows the pointer instantly
+    drag.el.style.transform = tr(dx);                                  // follows the pointer instantly
     if (!drag.raf) drag.raf = requestAnimationFrame(() => { if (!drag) return; drag.raf = 0; layoutDrag(drag.dx); }); // heavier work once per frame
   });
   window.addEventListener('pointerup', () => endDrag(false));
@@ -281,11 +319,13 @@
   function beginDrag() {
     drag.active = true; dragging = true;
     const box = $('#tabs');
+    box.__h = null;
     box.classList.add('drag');
     drag.els = [...box.children];
     drag.rects = drag.els.map((el) => {
       const r = el.getBoundingClientRect(), cs = getComputedStyle(el);
-      return { left: r.left, width: r.width, ml: parseFloat(cs.marginLeft) || 0, mr: parseFloat(cs.marginRight) || 0 };
+      return vert() ? { left: r.top, width: r.height, ml: parseFloat(cs.marginTop) || 0, mr: parseFloat(cs.marginBottom) || 0 }
+                    : { left: r.left, width: r.width, ml: parseFloat(cs.marginLeft) || 0, mr: parseFloat(cs.marginRight) || 0 };
     });
     drag.idx = drag.els.indexOf(drag.el);
     drag.el.classList.add('dragging');
@@ -316,7 +356,7 @@
     let x = rects[0].left - rects[0].ml;
     for (const i of order) {
       const q = rects[i], left = x + q.ml;
-      if (i !== idx) els[i].style.transform = `translate3d(${left - q.left}px,0,0)`;
+      if (i !== idx) els[i].style.transform = tr(left - q.left);
       else drag.slotDx = left - q.left;
       x = left + q.width + q.mr + GAP;
     }
@@ -335,7 +375,7 @@
     dragging = false;
     if (cancel || !d.target) { $('#tabs').classList.remove('drag'); render(); return; }
     d.el.classList.remove('dragging');
-    d.el.style.transform = `translate3d(${d.slotDx || 0}px,0,0)`;   // glide into the slot; new state redraws the strip
+    d.el.style.transform = tr(d.slotDx || 0);   // glide into the slot; new state redraws the strip
     gx.moveTab(d.id, d.target.beforeId, d.target.gid);
     setTimeout(() => $('#tabs').classList.remove('drag'), 250);
   }
@@ -467,5 +507,12 @@
   window.addEventListener('focus', () => reportLayout(true));
   document.addEventListener('visibilitychange', () => { if (!document.hidden) reportLayout(true); });
 
-  gx.onState((s) => { S = s; render(); reportLayout(); if (!$('#tabsearch').hidden) renderTS(); });
+  let layoutQueued = false;
+  gx.onState((s) => {
+    // bookmarks and app icons are only sent when they change: keep the last ones otherwise
+    if (S) { if (s.bookmarks === undefined) s.bookmarks = S.bookmarks; if (s.appIcons === undefined) s.appIcons = S.appIcons; }
+    S = s; render();
+    if (!layoutQueued) { layoutQueued = true; requestAnimationFrame(() => { layoutQueued = false; reportLayout(); }); }
+    if (!$('#tabsearch').hidden) renderTS();
+  });
 })();

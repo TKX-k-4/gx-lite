@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, WebContentsView, webContents, ipcMain, Menu, MenuItem, session, shell, clipboard, net, screen, safeStorage, dialog, systemPreferences } = require('electron');
+const { app, BrowserWindow, WebContentsView, webContents, ipcMain, Menu, MenuItem, session, shell, clipboard, net, screen, safeStorage, dialog, systemPreferences, powerMonitor } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -112,7 +112,7 @@ const APPS = {
 // 0.3.0: sidebar apps float over the page by default (like Opera GX). terminalAgent: 'pi' | 'opencode' | 'shell'.
 // dnsMode: 'off' (system DNS) | 'automatic' (secure DNS first, system DNS as a fallback) | 'secure' (secure DNS only)
 const DEFAULT_SETTINGS = {
-  accent: '#3b82f6', wallpaper: 'default', wallpaperImage: '', adBlock: true, panelMode: 'overlay', terminalAgent: 'opencode', dnsMode: 'off', dnsProvider: 'cloudflare', dnsCustom: '', searchSuggest: true, aiModel: 'gemini-3.8-flash', unloadMinutes: 5, lowMemory: false, terminalOpencode: true, freezeTabs: false, spellcheck: true, savePasswords: true, autofillPasswords: true, autofillProfile: true, saveHistory: true,
+  accent: '#3b82f6', wallpaper: 'default', wallpaperImage: '', adBlock: true, panelMode: 'overlay', terminalAgent: 'opencode', tabLayout: 'horizontal', vtabsCompact: false, adaptiveBandwidth: true, dnsMode: 'off', dnsProvider: 'cloudflare', dnsCustom: '', searchSuggest: true, aiModel: 'gemini-3.8-flash', unloadMinutes: 5, lowMemory: false, terminalOpencode: true, freezeTabs: false, spellcheck: true, savePasswords: true, autofillPasswords: true, autofillProfile: true, saveHistory: true,
   showClock: true, showSpeedDial: true, showBookmarksBar: true,
   sidebarApps: { discord: true, youtube: true, wikipedia: true, claude: true, perplexity: true, github: true, spotify: true, zai: true, gmail: true }
 };
@@ -133,8 +133,8 @@ const DEFAULT_BOOKMARKS = { items: [
 function makeStore(name, defaults) {
   const file = path.join(app.getPath('userData'), name + '.json');
   const store = {
-    data: null, timer: null,
-    save() { clearTimeout(this.timer); this.timer = setTimeout(() => this.flush(true), 150); },
+    data: null, timer: null, rev: 0,
+    save() { this.rev++; clearTimeout(this.timer); this.timer = setTimeout(() => this.flush(true), 150); },
     flush(async) {
       clearTimeout(this.timer);
       const json = JSON.stringify(this.data);
@@ -269,7 +269,7 @@ function pushState() {
   scheduleSessionSave();
   if (pushQueued || !ui || ui.isDestroyed()) return;
   pushQueued = true;
-  setTimeout(() => { pushQueued = false; if (ui && !ui.isDestroyed()) ui.send('state', buildState()); aiPushPage(); }, 16);
+  setTimeout(() => { pushQueued = false; if (ui && !ui.isDestroyed()) ui.send('state', buildState()); aiPushPage(); }, 33);   // at most ~30 per second while pages load
 }
 function displayUrl(u) {
   if (u === NEWTAB_URL) return '';
@@ -277,13 +277,18 @@ function displayUrl(u) {
   return u;
 }
 function tabInfo(t) {
-  let canGoBack = false, canGoForward = false;
+  let canGoBack = false, canGoForward = false, audible = false, muted = false;
   if (t.view && !t.view.webContents.isDestroyed()) {
-    const h = t.view.webContents.navigationHistory;
-    canGoBack = h.canGoBack(); canGoForward = h.canGoForward();
+    if (workspaces[activeWs].activeTabId === t.id) {       // only the tab you are looking at needs back / forward
+      const h = t.view.webContents.navigationHistory;
+      canGoBack = h.canGoBack(); canGoForward = h.canGoForward();
+    }
+    audible = t.view.webContents.isCurrentlyAudible(); muted = t.view.webContents.isAudioMuted();
   }
-  return { id: t.id, title: t.title, url: t.url, display: displayUrl(t.url), favicon: t.favicon, loading: t.loading, blocked: t.blocked || 0, groupId: t.groupId, discarded: !t.view, keep: !!t.keepLoaded, canGoBack, canGoForward };
+  return { id: t.id, title: t.title, url: t.url, display: displayUrl(t.url), favicon: t.favicon, loading: t.loading, blocked: t.blocked || 0, groupId: t.groupId, discarded: !t.view, keep: !!t.keepLoaded, pinned: !!t.pinned, audible, muted, canGoBack, canGoForward };
 }
+// bookmarks and app icons can be large and rarely change: they are only sent when they changed (or the window was just loaded)
+let sentRev = { bm: -1, ic: -1 };
 function buildState() {
   const { wallpaperImage, ...uiSettings } = settings();
   const open = new Map();
@@ -295,8 +300,8 @@ function buildState() {
     activeWs, activePanel, panelWidth, update: updateState, currentVersion: app.getVersion(), fullscreen: !!(win && !win.isDestroyed() && win.isFullScreen()), savedGroups, downloads: dlSummary(),
     profile: { id: pr.id, name: pr.name, color: pr.color, initial: (pr.name || '?').trim().charAt(0).toUpperCase() || '?' },
     workspaces: workspaces.map((w) => ({ id: w.id, name: w.name, activeTabId: w.activeTabId, groups: w.groups, tabs: w.tabIds.map((id) => tabInfo(tabs.get(id))) })),
-    bookmarks: bmStore.data.items,
-    appIcons: iconStore.data.icons,
+    ...(sentRev.bm !== bmStore.rev ? { bookmarks: (sentRev.bm = bmStore.rev, bmStore.data.items) } : {}),
+    ...(sentRev.ic !== iconStore.rev ? { appIcons: (sentRev.ic = iconStore.rev, iconStore.data.icons) } : {}),
     settings: uiSettings
   };
 }
@@ -399,7 +404,53 @@ function restack() {
     if (resizerView && activePanel) win.contentView.addChildView(resizerView);
   } catch {}
 }
-function refresh() { syncViews(); applyLayout(); pushState(); }
+function refresh() { pinFirst(workspaces[activeWs]); syncViews(); applyLayout(); pushState(); scheduleNetTick(); }
+
+// ---------- adaptive bandwidth: full speed for what you are looking at, less for the rest (like Twitch lowering quality) ----------
+// Network.emulateNetworkConditions (through the same debugger connection tab freezing uses) limits download speed per page:
+//   window in use:  the tab / app you are looking at is unlimited, background tabs get ~250 KB/s
+//   window idle (minimized, not focused for 30 s, or no keyboard/mouse for 3 min): ~120 KB/s for the front tab, ~40 KB/s behind it
+// Tabs playing sound and everything while a download runs are never limited. Uploads are never limited.
+const NET_KB = { full: -1, bg: 250, idleFront: 120, idleBack: 40 };
+const netApplied = new WeakMap(), netWatched = new WeakSet();
+let netLevel = 'active', netBlurAt = 0, netTimer = null;
+function netLevelNow() {
+  if (!win || win.isDestroyed() || win.isMinimized() || !win.isVisible()) return 'idle';
+  if (!win.isFocused() && Date.now() - netBlurAt > 30000) return 'idle';
+  try { if (powerMonitor.getSystemIdleTime() >= 180) return 'idle'; } catch {}
+  return 'active';
+}
+async function netApply(wc, key) {
+  if (!wc || wc.isDestroyed() || netApplied.get(wc) === (key || 'full')) return;
+  key = key || 'full';
+  if (key === 'full' && !netApplied.has(wc)) return;                     // never limited: do not even attach the debugger
+  const d = wc.debugger;
+  try {
+    if (!d.isAttached()) d.attach('1.3');
+    if (!netWatched.has(wc)) { netWatched.add(wc); d.on('detach', () => netApplied.delete(wc)); }
+    await d.sendCommand('Network.enable');
+    await d.sendCommand('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: NET_KB[key] < 0 ? -1 : NET_KB[key] * 1024, uploadThroughput: -1 });
+    if (key === 'full') { await d.sendCommand('Network.disable'); netApplied.delete(wc); }   // stop the event stream when nothing is limited
+    else netApplied.set(wc, key);
+  } catch { /* page closed or another debugger client: leave it unlimited */ }
+}
+function netTick() {
+  if (!win || win.isDestroyed()) return;
+  const on = settings().adaptiveBandwidth !== false;
+  const level = netLevelNow();
+  if (level !== netLevel) { netLevel = level; console.log(`[bandwidth] window ${level}${on ? '' : ' (adaptive bandwidth is off)'}`); }
+  const downloading = dlSummary().active > 0;
+  const act = activeTab(), p = panels[activePanel];
+  const front = new Set([act?.view?.webContents, p?.view.webContents].filter(Boolean));
+  const targets = [...[...tabs.values()].map((t) => t.view?.webContents), ...Object.values(panels).map((q) => q.view.webContents)];
+  for (const wc of targets) {
+    if (!wc || wc.isDestroyed()) continue;
+    let key = 'full';
+    if (on && !downloading && !wc.isCurrentlyAudible()) key = netLevel === 'idle' ? (front.has(wc) ? 'idleFront' : 'idleBack') : (front.has(wc) ? 'full' : 'bg');
+    netApply(wc, key);
+  }
+}
+function scheduleNetTick() { clearTimeout(netTimer); netTimer = setTimeout(netTick, 200); }
 
 // ---------- window state: full screen, minimize, resize ----------
 // macOS cannot start a second full-screen change while one is still animating (it can hang or abort the app), so changes are queued.
@@ -504,6 +555,7 @@ function wireTab(wc, tab) {
   });
   wc.on('page-title-updated', (_e, title) => { tab.title = title; histTouch(wc.getURL(), title, false); upd(); });
   wc.on('page-favicon-updated', (_e, f) => { tab.favicon = f[0] || null; upd(); });
+  wc.on('audio-state-changed', () => upd());                  // the speaker icon on the tab
   wc.on('did-start-loading', () => { tab.loading = true; upd(); });
   wc.on('did-stop-loading', () => { tab.loading = false; tab.url = wc.getURL() || tab.url; upd(); });
   wc.on('did-navigate', (_e, url) => { tab.url = url; tab.favicon = null; tab.blocked = 0; histTouch(url, tab.title, true); upd(); });
@@ -619,7 +671,23 @@ function activate(id) {
 function cleanupGroups(ws) {
   ws.groups = ws.groups.filter((g) => ws.tabIds.some((id) => tabs.get(id).groupId === g.id));
 }
+// pinned tabs always sit at the start of the strip (Chrome behaviour)
+function pinFirst(ws) {
+  if (!ws.tabIds.some((id) => tabs.get(id).pinned)) return;
+  ws.tabIds = [...ws.tabIds.filter((id) => tabs.get(id).pinned), ...ws.tabIds.filter((id) => !tabs.get(id).pinned)];
+}
+function setPinned(t, on) {
+  if (!t || !!t.pinned === !!on) return;
+  if (on && t.groupId != null) { t.groupId = null; }          // pinned tabs are not in groups
+  t.pinned = !!on;
+  const ws = workspaces[t.ws];
+  ws.tabIds = ws.tabIds.filter((x) => x !== t.id);
+  const n = ws.tabIds.filter((x) => tabs.get(x).pinned).length;
+  ws.tabIds.splice(n, 0, t.id);                               // end of the pinned block (or just after it when unpinning)
+  normalizeOrder(ws); refresh();
+}
 function normalizeOrder(ws) {
+  pinFirst(ws);
   const out = [], seen = new Set();
   for (const id of ws.tabIds) {
     const g = tabs.get(id).groupId;
@@ -872,6 +940,15 @@ function pageMenu(wc, p, tabId) {
   menu.popup({ window: win });
 }
 
+async function savePageAs() {
+  const t = activeTab();
+  const wc = t?.view && !t.view.webContents.isDestroyed() ? t.view.webContents : null;
+  if (!wc || !/^https?:/.test(t.url)) return;
+  const name = (t.title || hostOf(t.url) || 'page').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 80);
+  const r = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('downloads'), name + '.html'), filters: [{ name: 'Web page, complete', extensions: ['html'] }, { name: 'HTML only', extensions: ['html'] }] });
+  if (r.canceled || !r.filePath) return;
+  try { await wc.savePage(r.filePath, 'HTMLComplete'); console.log('[save] page saved to ' + r.filePath); } catch (e) { console.log('[save] could not save the page:', e.message); }
+}
 function buildMenu() {
   const toUI = (c) => () => { ui.focus(); ui.send('cmd', c); };
   const wcOf = () => activeTab()?.view?.webContents;
@@ -883,6 +960,9 @@ function buildMenu() {
       { label: 'New Tab', accelerator: 'CmdOrCtrl+T', click: () => newTab() },
       { label: 'Close Tab', accelerator: 'CmdOrCtrl+W', click: () => { const t = activeTab(); if (t) closeTab(t.id); } },
       { label: 'Reopen Closed Tab', accelerator: 'CmdOrCtrl+Shift+T', click: reopenClosed },
+      { type: 'separator' },
+      { label: 'Save Page As…', accelerator: 'CmdOrCtrl+S', click: () => savePageAs() },
+      { label: 'Print…', accelerator: 'CmdOrCtrl+P', click: () => { const t = activeTab(); if (t?.view && !t.view.webContents.isDestroyed()) t.view.webContents.print(); } },
       { type: 'separator' },
       { label: 'Settings', accelerator: 'CmdOrCtrl+,', click: () => openSettings() },
       { label: 'Check for Updates…', click: () => checkForUpdates(true) },
@@ -898,6 +978,8 @@ function buildMenu() {
       { label: 'Select All', accelerator: 'CmdOrCtrl+A', click: edit('selectAll'), ...ra }
     ] },
     { label: 'View', submenu: [
+      { label: 'Toggle Vertical Tabs', accelerator: 'CmdOrCtrl+Shift+,', click: () => { const d = settings(); d.tabLayout = d.tabLayout === 'vertical' ? 'horizontal' : 'vertical'; settingsStore.save(); pushState(); broadcastToPages('settings', d); } },
+      { type: 'separator' },
       { label: 'Find in Page', accelerator: 'CmdOrCtrl+F', click: toUI('find') },
       { label: 'Search Tabs', accelerator: 'CmdOrCtrl+Shift+A', click: toUI('tabsearch') },
       { label: 'Focus Address Bar', accelerator: 'CmdOrCtrl+L', click: toUI('focus-address') },
@@ -965,7 +1047,7 @@ function saveSession(sync) {
       tabs: w.tabIds.filter((id) => !tabs.get(id).popup).map((id) => {      // sign-in popups are not worth remembering
         const t = tabs.get(id);
         const fav = t.favicon && !(t.favicon.startsWith('data:') && t.favicon.length > 2000) ? t.favicon : null;
-        return { url: t.url, title: t.title, favicon: fav, groupId: t.groupId, keep: t.keepLoaded ? 1 : 0 };
+        return { url: t.url, title: t.title, favicon: fav, groupId: t.groupId, keep: t.keepLoaded ? 1 : 0, pin: t.pinned ? 1 : 0 };
       })
     }))
   };
@@ -985,7 +1067,7 @@ function restoreSession() {
       const id = nextTabId++;
       const url = typeof st.url === 'string' && st.url ? st.url : NEWTAB_URL;
       const gid = w.groups.some((g) => g.id === st.groupId) ? st.groupId : null;
-      tabs.set(id, { id, ws: i, url, title: st.title || hostOf(url), favicon: st.favicon || null, loading: false, groupId: gid, view: null, lastShown: Date.now(), blocked: 0, keepLoaded: !!st.keep });
+      tabs.set(id, { id, ws: i, url, title: st.title || hostOf(url), favicon: st.favicon || null, loading: false, groupId: gid, view: null, lastShown: Date.now(), blocked: 0, keepLoaded: !!st.keep, pinned: !!st.pin });
       w.tabIds.push(id); total++;
     }
     normalizeOrder(w);
@@ -1025,11 +1107,12 @@ function createWindow() {
     fsTab = null; fsPanel = null; htmlFsRestore = false;
     if (minimizeAfterFs) { minimizeAfterFs = false; setTimeout(() => { if (win && !win.isDestroyed()) win.minimize(); }, 200); }   // yellow button pressed in full screen
   });
+  win.on('focus', scheduleNetTick); win.on('restore', scheduleNetTick); win.on('minimize', scheduleNetTick);
   for (const ev of ['resize', 'resized', 'maximize', 'unmaximize', 'restore', 'show', 'focus']) win.on(ev, () => { requestRelayout(); if (ev === 'restore' || ev === 'show' || ev === 'unmaximize' || ev === 'maximize') repaintViews(); });
   win.on('moved', requestRelayout);                  // moving to a screen with another scale factor
   win.once('ready-to-show', () => { if (sessionStore.data.maximized) win.maximize(); win.show(); });
   win.on('close', () => saveSession(true));
-  win.on('blur', () => { afHide(); extHide(); setTimeout(() => { if (dlOpen && dlView && !dlView.webContents.isFocused()) dlHide(); }, 200); });
+  win.on('blur', () => { netBlurAt = Date.now(); afHide(); extHide(); setTimeout(() => { if (dlOpen && dlView && !dlView.webContents.isFocused()) dlHide(); }, 200); });
   win.on('closed', () => app.quit());
   // Windows: mouse back/forward buttons arrive as app commands.
   win.on('app-command', (_e, cmd) => {
@@ -1037,6 +1120,7 @@ function createWindow() {
     else if (cmd === 'browser-forward') navigate(focusedPageWc(), 'forward');
   });
   win.loadFile(path.join(RENDERER_DIR, 'index.html'));
+  ui.on('did-finish-load', () => { sentRev = { bm: -1, ic: -1 }; });   // a (re)loaded window needs everything again
   ui.once('did-finish-load', () => { if (!restoreSession()) newTab(); else loadKeptTabs(); sessionReady = true; if (pendingExternalUrl) { newTab(pendingExternalUrl); pendingExternalUrl = null; } });
 }
 
@@ -1058,6 +1142,11 @@ ipcMain.on('win:ctl', (e, action) => {
 ipcMain.on('tab:new', () => newTab());
 ipcMain.on('tab:activate', (_e, id) => activate(id));
 ipcMain.on('tab:close', (_e, id) => closeTab(id));
+ipcMain.on('tab:mute', (e, id) => {
+  if (!isInternal(e)) return;
+  const wc = tabs.get(id)?.view?.webContents;
+  if (wc && !wc.isDestroyed()) { wc.setAudioMuted(!wc.isAudioMuted()); pushState(); }
+});
 ipcMain.on('tab:move', (_e, id, beforeId, gid) => moveTab(id, beforeId, gid));
 ipcMain.on('layout', (e, r) => {
   if (e.sender !== ui || !r) return;
@@ -1112,6 +1201,7 @@ ipcMain.on('tab:menu', (_e, id) => {
     { label: 'Reload', click: () => (t.view ? t.view.webContents.reload() : activate(id)) },
     { label: 'Duplicate', click: () => newTab(t.url, { openerId: id }) },
     { type: 'separator' },
+    { label: t.pinned ? 'Unpin tab' : 'Pin tab', click: () => setPinned(t, !t.pinned) },
     { label: 'Keep this tab loaded', type: 'checkbox', checked: !!t.keepLoaded, click: () => setKeepLoaded(t, !t.keepLoaded) },
     ...(t.view && !t.view.webContents.isDestroyed() ? [{ label: t.view.webContents.isAudioMuted() ? 'Unmute tab' : 'Mute tab', click: () => { const wc = t.view && t.view.webContents; if (wc && !wc.isDestroyed()) { wc.setAudioMuted(!wc.isAudioMuted()); pushState(); } } }] : []),
     { type: 'separator' },
@@ -1173,6 +1263,8 @@ ipcMain.handle('settings:set', (e, patch) => {
     if (k === 'panelMode' && !['split', 'overlay'].includes(patch[k])) continue;
     if (k === 'unloadMinutes' && ![0, 1, 2, 5, 10, 15, 30].includes(+patch[k])) continue;
     if (k === 'aiModel' && !GEMINI_MODELS.includes(patch[k])) continue;
+    if (k === 'adaptiveBandwidth') patch[k] = !!patch[k];
+    if (k === 'tabLayout' && !['horizontal', 'vertical'].includes(patch[k])) continue;
     if (k === 'terminalAgent' && !['pi', 'opencode', 'shell'].includes(patch[k])) continue;
     if (k === 'dnsMode' && !['off', 'automatic', 'secure'].includes(patch[k])) continue;
     if (k === 'dnsProvider' && !Object.keys(DNS_PROVIDERS).includes(patch[k])) continue;
@@ -1180,6 +1272,7 @@ ipcMain.handle('settings:set', (e, patch) => {
     d[k] = k === 'sidebarApps' ? { ...d.sidebarApps, ...patch.sidebarApps } : patch[k];
   }
   settingsStore.save();
+  if ('adaptiveBandwidth' in patch) scheduleNetTick();
   if ('dnsMode' in patch || 'dnsProvider' in patch || 'dnsCustom' in patch) applyDns();
   pushState();
   broadcastToPages('settings', d);
@@ -2276,8 +2369,10 @@ function setupExtensionApis(ses) {
       },
       // chrome.windows.create: this browser has one window, so the new "window" is a tab
       createWindow: async (details) => {
-        const urls = [].concat(details && details.url ? details.url : []);
-        if (urls.length) urls.forEach((u) => newTab(String(u))); else newTab();
+        const urls = [].concat(details && details.url ? details.url : []).map(String);
+        // the first page opens and shows; the rest wait in the background (they appear in chrome.tabs.query as sleeping tabs)
+        if (urls.length) urls.forEach((u, i) => newTab(u, { background: i > 0 })); else newTab();
+        try { extApi.ctx.store.windowDetailsCache.delete(win.id); } catch {}     // the window's tab list is rebuilt, not served from cache
         return win;
       }
     });
@@ -2748,6 +2843,7 @@ app.whenReady().then(() => {
   setupExtensions();
   loadIcons();
   setInterval(sweep, 30 * 1000);
+  setInterval(netTick, 5000);
   setInterval(loadIcons, 60 * 1000);
   setTimeout(() => checkForUpdates(false), 10 * 1000);
   setInterval(() => checkForUpdates(false), 4 * 60 * 60 * 1000);

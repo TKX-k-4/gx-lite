@@ -1,7 +1,7 @@
 {
   "name": "gx-lite",
   "productName": "GX Lite",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "A small, fast, Chromium-based browser with a GX-style sidebar and workspaces.",
   "main": "src/main.js",
   "scripts": {

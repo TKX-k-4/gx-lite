@@ -6,7 +6,8 @@
     $('#accent').value = S.accent || '#3b82f6';
     $('#bar').checked = !!S.showBookmarksBar;
     $('#adblock').checked = !!S.adBlock;
-    $('#panelMode').value = S.panelMode || 'split';
+    $('#panelMode').value = S.panelMode || 'overlay';
+    $('#tabLayout').value = S.tabLayout === 'vertical' ? 'vertical' : 'horizontal';
     $('#suggest').checked = S.searchSuggest !== false;
     $('#unload').value = String(S.unloadMinutes ?? 5);
     $('#termagent').value = ['pi', 'opencode', 'shell'].includes(S.terminalAgent) ? S.terminalAgent : 'opencode';
@@ -15,6 +16,7 @@
     $('#dnsCustomRow').hidden = (S.dnsProvider || 'cloudflare') !== 'custom';
     if (document.activeElement !== $('#dnsCustom')) $('#dnsCustom').value = S.dnsCustom || '';
     $('#freeze').checked = !!S.freezeTabs;
+    $('#adaptiveBw').checked = S.adaptiveBandwidth !== false;
     $('#savepw').checked = S.savePasswords !== false;
     $('#fillpw').checked = S.autofillPasswords !== false;
     $('#fillprof').checked = S.autofillProfile !== false;
@@ -25,6 +27,7 @@
     document.querySelectorAll('[data-app]').forEach((el) => { el.checked = !!(S.sidebarApps || {})[el.dataset.app]; });
   }
   $('#accent').addEventListener('input', (e) => window.gx.setSettings({ accent: e.target.value }));
+  $('#tabLayout').onchange = (e) => window.gx.setSettings({ tabLayout: e.target.value });
   $('#panelMode').onchange = (e) => window.gx.setSettings({ panelMode: e.target.value });
   $('#savepw').onchange = (e) => window.gx.setSettings({ savePasswords: e.target.checked });
   $('#fillpw').onchange = (e) => window.gx.setSettings({ autofillPasswords: e.target.checked });
@@ -45,6 +48,7 @@
   $('#open-auth').onclick = () => window.gx.openPage('authenticator');
   $('#open-pw').onclick = () => window.gx.openPage('passwords');
   $('#open-hist').onclick = () => window.gx.openPage('history');
+  $('#adaptiveBw').onchange = (e) => window.gx.setSettings({ adaptiveBandwidth: e.target.checked });
   $('#freeze').onchange = (e) => window.gx.setSettings({ freezeTabs: e.target.checked });
   $('#spell').onchange = (e) => window.gx.setSettings({ spellcheck: e.target.checked });
   $('#termagent').onchange = (e) => window.gx.setSettings({ terminalAgent: e.target.value });

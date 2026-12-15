@@ -95,6 +95,33 @@ function installGx(call) {
       try { tabs.query = query; } catch (e) {}
     }
   }
+
+  // chrome.windows: electron-chrome-extensions hands back a cached window whose `tabs` list is stale or empty (and
+  // windows.create returns the same cached window). Extensions that import tabs do windows.create(...).tabs[0].id and
+  // crashed with "Cannot read properties of undefined (reading 'id')". The list is rebuilt from chrome.tabs.query.
+  // Only done in the second run, when chrome.tabs.query is the final one.
+  const wins = c.windows;
+  if (wins && !wins.__gx && c.tabs && c.tabs.query && c.tabs.query.__gx) {
+    const withTabs = async (w) => {
+      if (!w || typeof w.id !== 'number' || w.id < 0) return w;
+      let list = [];
+      try { list = await c.tabs.query({ windowId: w.id }); } catch (e) {}
+      return list && list.length ? Object.assign({}, w, { tabs: list }) : w;
+    };
+    // [method, index of the getInfo argument, always include tabs]
+    for (const [name, infoAt, always] of [['create', -1, true], ['get', 1, false], ['getCurrent', 0, false], ['getLastFocused', 0, false], ['getAll', 0, false]]) {
+      const orig = wins[name];
+      if (typeof orig !== 'function') continue;
+      const wrapped = (...a) => {
+        const args = a.filter((x) => typeof x !== 'function');
+        const populate = always || !!(infoAt >= 0 && args[infoAt] && args[infoAt].populate);
+        const p = Promise.resolve(orig.apply(wins, args)).then((r) => (!populate || !r ? r : Array.isArray(r) ? Promise.all(r.map(withTabs)) : withTabs(r)));
+        return settle(p, a);
+      };
+      try { wins[name] = wrapped; } catch (e) {}
+    }
+    try { wins.__gx = true; } catch (e) {}
+  }
 }
 
 if (typeof location !== 'undefined' && location.protocol === 'chrome-extension:') {
