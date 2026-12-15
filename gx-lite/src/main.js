@@ -2573,11 +2573,19 @@ ipcMain.handle('default:set', (e) => {
 const MAC_AUTO_INSTALL = false;
 let UPDATER = null, userCheck = false, autoInstallNext = false;   // autoInstallNext: the Settings button wants a found update installed right away
 
+// Where releases are published. electron-builder leaves the "build" section out of the package.json inside an installed app, so
+// build.publish only exists when running from source. The installed app reads resources/app-update.yml (written by electron-builder
+// from the same build.publish), and the repository below is the last fallback.
+const UPDATE_REPO = { owner: 'TKX-k-4', repo: 'gx-lite' };
 function updateConfig() {
+  const ok = (o, r) => (o && r && !/^YOUR-/i.test(o) ? { owner: String(o), repo: String(r) } : null);
+  try { const pub = require('../package.json').build.publish[0]; const c = ok(pub.owner, pub.repo); if (c) return c; } catch {}
   try {
-    const pub = require('../package.json').build.publish[0];
-    return pub.owner && !/^YOUR-/i.test(pub.owner) ? { owner: pub.owner, repo: pub.repo } : null;
-  } catch { return null; }
+    const y = fs.readFileSync(path.join(process.resourcesPath, 'app-update.yml'), 'utf8');
+    const o = /^owner:\s*(\S+)/m.exec(y), r = /^repo:\s*(\S+)/m.exec(y);
+    const c = ok(o && o[1], r && r[1]); if (c) return c;
+  } catch {}
+  return UPDATE_REPO;
 }
 function setUpdate(state, clearAfterMs) {
   updateState = state;

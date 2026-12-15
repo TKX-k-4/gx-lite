@@ -66,6 +66,9 @@ Updates are skipped when running with `npm start`.
 ## Chromium plan
 `chromium-plan/` holds the plan and build scripts for the future "shave Chromium" browser. It is not part of the installer.
 
+## What's new in 0.3.2
+- **Update check fixed:** the installed app now finds the GitHub repository (`TKX-k-4/gx-lite`) instead of saying "No GitHub repository is set in package.json (build.publish)".
+
 ## What's new in 0.3.1
 - **Vertical tabs:** Settings > Tab bar > Vertical (left), or Ctrl/Cmd+Shift+, . The tab strip moves into a column next to the sidebar; the arrow button collapses it to icons. Drag to reorder and to group works in both layouts.
 - **Pin tab** (tab menu): pinned tabs sit first, icon-only, and are remembered after a restart.
