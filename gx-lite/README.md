@@ -51,7 +51,7 @@ Updates are skipped when running with `npm start`.
 - **Downloads:** Chrome-style menu on the toolbar (Ctrl+J, Cmd+Shift+J on Mac). Always asks where to save.
 - **Window buttons:** red/yellow/green at the top left (close, minimize, full screen).
 - **Sign-in popups** open as a tab, not a window.
-- **Terminal:** sidebar button (Ctrl+`). Install opencode first with `npm i -g opencode-ai`, then press "Run opencode".
+- **Terminal:** sidebar button (Ctrl+`). Starts Pi, opencode or a plain shell (Settings > Terminal). Both agents offer to install themselves.
 
 ## Performance
 - Idle tabs unload after 5 minutes by default (Settings > Performance; tabs playing audio are never unloaded).
@@ -65,6 +65,13 @@ Updates are skipped when running with `npm start`.
 
 ## Chromium plan
 `chromium-plan/` holds the plan and build scripts for the future "shave Chromium" browser. It is not part of the installer.
+
+## What's new in 0.3.0
+- **Keep this tab loaded:** right-click a tab. The tab stays loaded (never unloaded, frozen or put to sleep, also after a restart) and turns a lighter navy blue.
+- **Pi in the terminal:** Settings > Terminal > Start with > Pi. First run offers to install Pi, then (once) the most used extensions (`pi-mcp-adapter`, `pi-web-access`, `pi-subagents`) and Playwright (the Playwright MCP server through the adapter, plus its Chromium). The **Pi setup** button repeats that any time. See `pi/README.md`.
+- **Secure DNS** (Settings > Secure DNS): DNS-over-HTTPS with Cloudflare, Google, Quad9, AdGuard or your own, for networks that block sites such as claude.ai through DNS. Includes a Test button.
+- **Fixes:** extensions that use `chrome.tabGroups` (tab group exporters/importers), Google sign-in popups, window resize / minimize / full screen, sidebar apps floating over the page (now the default), AI Studio "failed to list API keys: permission denied", the terminal's close button.
+- **Chrome/Opera shortcuts:** Ctrl/Cmd+1-9, Ctrl/Cmd+D, Ctrl/Cmd+Shift+B, Ctrl/Cmd+U, Ctrl/Cmd+Shift+Delete, Ctrl+PageUp/PageDown. Tab menu: mute, close other tabs, close tabs to the right.
 
 ## Terminal and opencode
 The terminal looks like macOS Terminal.app and starts `opencode` by default (scripts in the `opencode/` folder; turn it off in Settings > Terminal). If opencode is missing it offers to install it first.

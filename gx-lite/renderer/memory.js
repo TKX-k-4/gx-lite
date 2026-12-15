@@ -16,7 +16,8 @@
       main.append(n, s);
       const v = document.createElement('div'); v.className = 'mem-val'; v.textContent = r.loaded ? fmt(r.mb) : 'unloaded';
       const b = document.createElement('button'); b.className = 'chip'; b.textContent = 'Unload';
-      b.disabled = !r.loaded || r.active;
+      b.disabled = !r.loaded || r.active || !!r.keep;
+      if (r.keep) b.title = 'This tab is set to stay loaded (right-click the tab to change it)';
       b.onclick = () => { if (r.kind === 'tab') window.gx.unloadTab(r.id); else window.gx.unloadPanel(r.id); setTimeout(refresh, 250); };
       el.append(main, v, b);
       list.append(el);

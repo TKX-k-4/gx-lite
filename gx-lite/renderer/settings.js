@@ -9,7 +9,11 @@
     $('#panelMode').value = S.panelMode || 'split';
     $('#suggest').checked = S.searchSuggest !== false;
     $('#unload').value = String(S.unloadMinutes ?? 5);
-    $('#termoc').checked = S.terminalOpencode !== false;
+    $('#termagent').value = ['pi', 'opencode', 'shell'].includes(S.terminalAgent) ? S.terminalAgent : 'opencode';
+    $('#dnsMode').value = S.dnsMode || 'off';
+    $('#dnsProvider').value = S.dnsProvider || 'cloudflare';
+    $('#dnsCustomRow').hidden = (S.dnsProvider || 'cloudflare') !== 'custom';
+    if (document.activeElement !== $('#dnsCustom')) $('#dnsCustom').value = S.dnsCustom || '';
     $('#freeze').checked = !!S.freezeTabs;
     $('#savepw').checked = S.savePasswords !== false;
     $('#fillpw').checked = S.autofillPasswords !== false;
@@ -43,7 +47,19 @@
   $('#open-hist').onclick = () => window.gx.openPage('history');
   $('#freeze').onchange = (e) => window.gx.setSettings({ freezeTabs: e.target.checked });
   $('#spell').onchange = (e) => window.gx.setSettings({ spellcheck: e.target.checked });
-  $('#termoc').onchange = (e) => window.gx.setSettings({ terminalOpencode: e.target.checked });
+  $('#termagent').onchange = (e) => window.gx.setSettings({ terminalAgent: e.target.value });
+  $('#dnsMode').onchange = (e) => window.gx.setSettings({ dnsMode: e.target.value });
+  $('#dnsProvider').onchange = (e) => window.gx.setSettings({ dnsProvider: e.target.value });
+  $('#dnsCustom').onchange = (e) => window.gx.setSettings({ dnsCustom: e.target.value });
+  $('#dns-test').onclick = async () => {
+    const st = $('#dns-status'), b = $('#dns-test');
+    b.disabled = true; st.textContent = 'Looking up claude.ai…';
+    try {
+      const r = await window.gx.dnsTest('claude.ai');
+      st.textContent = !r ? 'Could not run the test.' : r.ok ? `claude.ai resolved to ${r.ips.join(', ')} in ${r.ms} ms.` : `claude.ai could not be resolved (${r.error || 'no address'}). Try another provider, or a VPN.`;
+    } catch { st.textContent = 'Could not run the test.'; }
+    b.disabled = false;
+  };
   $('#unload').onchange = (e) => window.gx.setSettings({ unloadMinutes: +e.target.value });
   $('#lowmem').onchange = (e) => window.gx.setSettings({ lowMemory: e.target.checked });
   $('#suggest').onchange = (e) => window.gx.setSettings({ searchSuggest: e.target.checked });

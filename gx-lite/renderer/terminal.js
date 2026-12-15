@@ -56,6 +56,8 @@
   new ResizeObserver(() => { try { fit.fit(); gx.ptyResize(term.cols, term.rows); } catch {} }).observe(el);
 
   document.getElementById('close').onclick = () => gx.closePanel();
+  document.getElementById('pi').onclick = () => { gx.ptyWrite('pi\r'); term.focus(); };
+  document.getElementById('pisetup').onclick = async () => { const ok = await gx.ptyRun('pi-setup'); if (!ok) term.write('\r\n[Pi setup needs a running shell. Press Restart first.]\r\n'); term.focus(); };
   document.getElementById('opencode').onclick = () => { gx.ptyWrite('opencode\r'); term.focus(); };
   document.getElementById('restart').onclick = async () => { await gx.ptyKill(); term.reset(); base = 'Terminal'; setTitle(); await start(); };
 

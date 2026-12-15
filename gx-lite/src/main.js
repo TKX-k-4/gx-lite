@@ -91,7 +91,8 @@ const DISCARD_AFTER_MS = 10 * 60 * 1000;
 const HANDLE = 6;           // draggable gap between a sidebar panel and the page
 let panelWidth = 420;
 const GROUP_COLORS = ['#3b82f6', '#a855f7', '#22c55e', '#f59e0b', '#ef4444', '#06b6d4'];
-const ALLOWED_PERMS = new Set(['clipboard-read', 'clipboard-sanitized-write', 'fullscreen', 'media', 'notifications', 'mediaKeySystem', 'pointerLock']);
+// storage-access: Google's sign-in frames ("Sign in with Google" buttons embedded in other sites) ask for it and break when it is refused
+const ALLOWED_PERMS = new Set(['clipboard-read', 'clipboard-sanitized-write', 'fullscreen', 'media', 'notifications', 'mediaKeySystem', 'pointerLock', 'storage-access', 'top-level-storage-access']);
 
 const APPS = {
   discord: 'https://discord.com/app',
@@ -108,8 +109,10 @@ const APPS = {
   memory: MEMORY_URL
 };
 
+// 0.3.0: sidebar apps float over the page by default (like Opera GX). terminalAgent: 'pi' | 'opencode' | 'shell'.
+// dnsMode: 'off' (system DNS) | 'automatic' (secure DNS first, system DNS as a fallback) | 'secure' (secure DNS only)
 const DEFAULT_SETTINGS = {
-  accent: '#3b82f6', wallpaper: 'default', wallpaperImage: '', adBlock: true, panelMode: 'split', searchSuggest: true, aiModel: 'gemini-3.8-flash', unloadMinutes: 5, lowMemory: false, terminalOpencode: true, freezeTabs: false, spellcheck: true, savePasswords: true, autofillPasswords: true, autofillProfile: true, saveHistory: true,
+  accent: '#3b82f6', wallpaper: 'default', wallpaperImage: '', adBlock: true, panelMode: 'overlay', terminalAgent: 'opencode', dnsMode: 'off', dnsProvider: 'cloudflare', dnsCustom: '', searchSuggest: true, aiModel: 'gemini-3.8-flash', unloadMinutes: 5, lowMemory: false, terminalOpencode: true, freezeTabs: false, spellcheck: true, savePasswords: true, autofillPasswords: true, autofillProfile: true, saveHistory: true,
   showClock: true, showSpeedDial: true, showBookmarksBar: true,
   sidebarApps: { discord: true, youtube: true, wikipedia: true, claude: true, perplexity: true, github: true, spotify: true, zai: true, gmail: true }
 };
@@ -153,7 +156,7 @@ const panels = {};            // appId -> { view, lastShown }
 let activePanel = null;
 let contentRect = { x: 56, y: 78, width: 900, height: 600 };
 let overlayOpen = false;
-let fsTab = null;
+let fsTab = null, fsPanel = null, htmlFsRestore = false;   // htmlFsRestore: we put the window in full screen for a video, so we take it out again
 const closed = [];
 const wcTabs = new Map();    // webContents id -> tab (for per-tab ad counts)
 let sessionReady = false, sessionTimer = null, lastBounds = null, lastMaximized = false;
@@ -173,6 +176,8 @@ let ptyProc = null, ptyBuf = '';
 const preparedSessions = new Set();
 
 const activeTab = () => tabs.get(workspaces[activeWs].activeTabId);
+// a tab that must stay loaded: the user chose "Keep this tab loaded", or it opened a sign-in popup that is still waiting for it
+const isPinned = (t) => !!t.keepLoaded || (t.holds || 0) > 0;
 const settings = () => settingsStore.data;
 const hostOf = (u) => { try { return new URL(u).hostname || u; } catch { return u; } };
 
@@ -184,7 +189,10 @@ const AD_HOSTS = new Set(('doubleclick.net googlesyndication.com googleadservice
   'adsafeprotected.com doubleverify.com teads.tv zedo.com revcontent.com mgid.com popads.net propellerads.com exoclick.com ' +
   'adcolony.com inmobi.com smaato.net spotxchange.com tapad.com turn.com serving-sys.com adition.com 2mdn.net').split(' '));
 const AD_CSS = 'ins.adsbygoogle,.adsbygoogle,[id^="google_ads_"],[id^="div-gpt-ad"],iframe[src*="doubleclick.net"],iframe[src*="googlesyndication.com"]{display:none!important}';
-const GOOGLE_SETUP_HOSTS = /^(accounts\.google\.com|aistudio\.google\.com|makersuite\.google\.com|ai\.google\.dev|console\.cloud\.google\.com|cloud\.google\.com)$/;
+// Google's own sites (sign-in, AI Studio and its API-key page, Cloud console, Gmail...) call the same hosts the ad list knows
+// (doubleclick, google-analytics...) for their own sign-in and permission checks. Blocking those is what produced errors like
+// "failed to list API keys: permission denied", so the ad blocker leaves every Google-owned page alone.
+const GOOGLE_OWNED = /(^|\.)(google\.[a-z.]{2,6}|googleapis\.com|gstatic\.com|google\.dev|withgoogle\.com|googleusercontent\.com)$/i;
 function isAdHost(host) {
   const parts = host.split('.');
   for (let i = 0; i < parts.length - 1; i++) if (AD_HOSTS.has(parts.slice(i).join('.'))) return true;
@@ -196,7 +204,7 @@ function adHandler(details, cb) {
   try { host = new URL(details.url).hostname; } catch { return cb({}); }
   if (!isAdHost(host)) return cb({});
   const t = wcTabs.get(details.webContentsId);
-  if (t && GOOGLE_SETUP_HOSTS.test(hostOf(t.url))) return cb({});   // Google's account, AI Studio and Cloud pages use these hosts for their own checks
+  if (t && GOOGLE_OWNED.test(hostOf(t.url))) return cb({});   // Google's account, AI Studio and Cloud pages use these hosts for their own checks
   if (t) { t.blocked = (t.blocked || 0) + 1; pushState(); }
   cb({ cancel: true });
 }
@@ -274,7 +282,7 @@ function tabInfo(t) {
     const h = t.view.webContents.navigationHistory;
     canGoBack = h.canGoBack(); canGoForward = h.canGoForward();
   }
-  return { id: t.id, title: t.title, url: t.url, display: displayUrl(t.url), favicon: t.favicon, loading: t.loading, blocked: t.blocked || 0, groupId: t.groupId, discarded: !t.view, canGoBack, canGoForward };
+  return { id: t.id, title: t.title, url: t.url, display: displayUrl(t.url), favicon: t.favicon, loading: t.loading, blocked: t.blocked || 0, groupId: t.groupId, discarded: !t.view, keep: !!t.keepLoaded, canGoBack, canGoForward };
 }
 function buildState() {
   const { wallpaperImage, ...uiSettings } = settings();
@@ -305,21 +313,31 @@ function ensureResizer() {
   win.contentView.addChildView(resizerView);
   resizerView.setVisible(false);
 }
+// keep a rectangle inside the window, so a stale one (from before a resize) can never push a page out of it
+function fitRect(r, cw, ch) {
+  const x = Math.max(0, Math.min(r.x, cw)), y = Math.max(0, Math.min(r.y, ch));
+  return { x, y, width: Math.max(0, Math.min(r.width, cw - x)), height: Math.max(0, Math.min(r.height, ch - y)) };
+}
 function applyLayout() {
+  if (!win || win.isDestroyed()) return;
+  const [cw, ch] = win.getContentSize();
+  if (cw < 50 || ch < 50) return;                      // minimized or collapsing: keep the last good layout
   const act = activeTab(), p = panels[activePanel];
   const overlay = settings().panelMode === 'overlay';
+  const rect = fitRect(contentRect, cw, ch);
+  const fsP = !!(p && fsPanel === activePanel);        // a video in the sidebar app went full screen
   const pw = p ? Math.min(Math.max(panelWidth, 260), panelMax()) : 0;
-  const off = p && !overlay ? pw + HANDLE : 0;
+  const off = p && !overlay && !fsP ? pw + HANDLE : 0;
   if (act?.view) {
-    if (fsTab === act) { const [w, h] = win.getContentSize(); act.view.setBounds({ x: 0, y: 0, width: w, height: h }); }
-    else act.view.setBounds({ x: contentRect.x + off, y: contentRect.y, width: Math.max(0, contentRect.width - off), height: contentRect.height });
+    if (fsTab === act) act.view.setBounds({ x: 0, y: 0, width: cw, height: ch });
+    else act.view.setBounds({ x: rect.x + off, y: rect.y, width: Math.max(0, rect.width - off), height: rect.height });
   }
-  if (p) p.view.setBounds({ x: contentRect.x, y: contentRect.y, width: pw, height: contentRect.height });
+  if (p) p.view.setBounds(fsP ? { x: 0, y: 0, width: cw, height: ch } : { x: rect.x, y: rect.y, width: Math.min(pw, rect.width), height: rect.height });
   if (resizerView) {
-    const show = !!p && !overlayOpen && fsTab !== act;
+    const show = !!p && !overlayOpen && fsTab !== act && !fsP;
     if (show) {
-      const hx = overlay ? Math.min(pw - HANDLE / 2, contentRect.width - HANDLE) : pw;
-      resizerView.setBounds({ x: contentRect.x + Math.round(hx), y: contentRect.y, width: HANDLE, height: contentRect.height });
+      const hx = overlay ? Math.min(pw - HANDLE / 2, rect.width - HANDLE) : pw;
+      resizerView.setBounds({ x: rect.x + Math.round(hx), y: rect.y, width: HANDLE, height: rect.height });
     }
     resizerView.setVisible(show);
   }
@@ -334,7 +352,7 @@ function setPanelWidth(w) {
 function unloadCollapsedGroups() {
   const act = activeTab();
   for (const t of tabs.values()) {
-    if (!t.view || t === act || t.groupId == null) continue;
+    if (!t.view || t === act || t.groupId == null || isPinned(t)) continue;
     const g = workspaces[t.ws] && workspaces[t.ws].groups.find((x) => x.id === t.groupId);
     if (!g || !g.collapsed) continue;
     const wc = t.view.webContents;
@@ -362,7 +380,8 @@ function syncViews() {
     p.view.setVisible(shown);
     if (id === activePanel) p.lastShown = now;
   }
-  if (resizerView && activePanel) win.contentView.addChildView(resizerView); // keep the drag handle on top
+  if (fsPanel && (fsPanel !== activePanel || !panels[fsPanel])) { fsPanel = null; leaveHtmlFullScreen(); }
+  restack();
   aiRaise();
   if (extPopupView) {
     const vis = !overlayOpen && !fsTab;
@@ -371,7 +390,67 @@ function syncViews() {
     extPopupView.setVisible(vis); if (extBarView) extBarView.setVisible(vis);
   }
 }
+// Stacking order, bottom to top: page tabs, sidebar app (floats over the page in overlay mode), its drag handle.
+// Views added later land on top, so this is re-run whenever views change instead of trusting every call site to re-raise the panel.
+function restack() {
+  try {
+    const p = panels[activePanel];
+    if (p && !p.view.webContents.isDestroyed()) win.contentView.addChildView(p.view);
+    if (resizerView && activePanel) win.contentView.addChildView(resizerView);
+  } catch {}
+}
 function refresh() { syncViews(); applyLayout(); pushState(); }
+
+// ---------- window state: full screen, minimize, resize ----------
+// macOS cannot start a second full-screen change while one is still animating (it can hang or abort the app), so changes are queued.
+let fsTransition = false, fsQueued = null, fsTimer = null, minimizeAfterFs = false, relayoutQueued = false, relayoutTimer = null;
+function fsDone() {
+  clearTimeout(fsTimer); fsTransition = false;
+  const q = fsQueued; fsQueued = null;
+  if (q !== null && win && !win.isDestroyed() && win.isFullScreen() !== q) setWinFullScreen(q);
+}
+function setWinFullScreen(flag) {
+  if (!win || win.isDestroyed()) return;
+  if (fsTransition) { fsQueued = flag; return; }
+  if (win.isFullScreen() === flag) return;
+  fsTransition = true;
+  clearTimeout(fsTimer); fsTimer = setTimeout(fsDone, 2000);          // never stay stuck if the event does not arrive
+  win.setFullScreen(flag);
+}
+function enterHtmlFullScreen() {
+  htmlFsRestore = !!win && !win.isFullScreen();                      // only undo what we did ourselves
+  if (htmlFsRestore) setWinFullScreen(true);
+  applyLayout();
+}
+function leaveHtmlFullScreen() {
+  if (htmlFsRestore && win && !win.isDestroyed()) setWinFullScreen(false);
+  htmlFsRestore = false;
+  applyLayout();
+}
+function hideNativeButtons() { if (isMac && win && !win.isDestroyed()) { try { win.setWindowButtonVisibility(false); } catch {} } }   // macOS brings them back after zoom / full screen
+// After any size or state change: fix the layout now, ask the page for exact measurements, and again once things settle.
+function requestRelayout() {
+  if (relayoutQueued) return;
+  relayoutQueued = true;
+  setTimeout(() => {
+    relayoutQueued = false;
+    if (!win || win.isDestroyed()) return;
+    hideNativeButtons();
+    omniHide();
+    applyLayout();
+    if (dlOpen) dlPlace();
+    if (ui && !ui.isDestroyed()) ui.send('cmd', 'relayout');
+    clearTimeout(relayoutTimer);
+    relayoutTimer = setTimeout(() => { if (win && !win.isDestroyed()) { applyLayout(); if (ui && !ui.isDestroyed()) ui.send('cmd', 'relayout'); } }, 150);
+  }, 16);
+}
+// Windows can leave page views blank after a minimize/restore: repaint everything that is showing
+function repaintViews() {
+  setTimeout(() => {
+    if (!win || win.isDestroyed()) return;
+    for (const wc of [ui, activeTab()?.view?.webContents, panels[activePanel]?.view.webContents]) { try { if (wc && !wc.isDestroyed()) wc.invalidate(); } catch {} }
+  }, 80);
+}
 
 // ---------- tabs ----------
 // Freezing keeps a background tab alive but stops its scripts and timers (Chromium's page-lifecycle "frozen" state).
@@ -430,16 +509,41 @@ function wireTab(wc, tab) {
   wc.on('did-navigate', (_e, url) => { tab.url = url; tab.favicon = null; tab.blocked = 0; histTouch(url, tab.title, true); upd(); });
   wc.on('did-navigate-in-page', (_e, url, isMain) => { if (isMain) { tab.url = url; upd(); } });
   wc.on('found-in-page', (_e, r) => { if (tab === activeTab() && ui && !ui.isDestroyed()) ui.send('find-result', { active: r.activeMatchOrdinal, total: r.matches }); });
-  wc.on('enter-html-full-screen', () => { fsTab = tab; win.setFullScreen(true); applyLayout(); });
-  wc.on('leave-html-full-screen', () => { fsTab = null; win.setFullScreen(false); applyLayout(); });
+  wc.on('enter-html-full-screen', () => { fsTab = tab; enterHtmlFullScreen(); });
+  wc.on('leave-html-full-screen', () => { if (fsTab === tab) fsTab = null; leaveHtmlFullScreen(); });
   wc.on('context-menu', (_e, p) => pageMenu(wc, p, tab.id));
-  wc.setWindowOpenHandler(({ url, disposition, features }) => {
-    // Real popups ("Sign in with Google" and similar) need window.opener to finish the login, so they are
-    // allowed, but shown as a normal tab instead of a separate window.
-    if (/width=|height=/.test(features || '')) return { action: 'allow', createWindow: (options) => popupAsTab(options, tab) };
-    newTab(url, { openerId: tab.id, background: disposition === 'background-tab' });
+  wc.setWindowOpenHandler(makeOpenHandler(tab, null));
+}
+
+// ---------- popups: "Sign in with Google" and similar ----------
+// Chrome opens these in a small window that keeps a link back to the page (window.opener), which is how the page learns the
+// result of the login. GX Lite shows such a window as a normal tab next to the page, keeps that link, and when the site
+// closes the popup it closes the tab and returns to the page, like Chrome does.
+function isAuthUrl(url) {
+  let u; try { u = new URL(url); } catch { return false; }
+  if (!/^https?:$/.test(u.protocol)) return false;
+  const h = u.hostname, p = u.pathname;
+  if (h === 'accounts.google.com') return true;
+  if (/^(appleid\.apple\.com|login\.microsoftonline\.com|login\.live\.com)$/.test(h)) return true;
+  if (/(^|\.)github\.com$/.test(h) && /^\/login/.test(p)) return true;
+  if (/(^|\.)discord\.com$/.test(h) && /^\/oauth2/.test(p)) return true;
+  if (/(^|\.)facebook\.com$/.test(h) && /^\/(v[\d.]+\/)?(dialog|login)/.test(p)) return true;
+  return u.searchParams.has('client_id') && u.searchParams.has('redirect_uri');   // any other OAuth sign-in page
+}
+function isPopupRequest(url, disposition, features) {
+  const f = String(features || '');
+  if (/noopener|noreferrer/i.test(f)) return false;                        // the page asked for no link back: an ordinary new tab
+  if (!url || url === 'about:blank') return true;                          // the page writes into the new window itself
+  return disposition === 'new-window' || /(^|,)\s*(width|height|popup|left|top)\b/i.test(f) || isAuthUrl(url);
+}
+// opener: the tab the page is in (null for a sidebar app); partition: only for sidebar apps
+function makeOpenHandler(opener, partition) {
+  return ({ url, disposition, features }) => {
+    if (/^(mailto|tel):/i.test(url)) { shell.openExternal(url).catch(() => {}); return { action: 'deny' }; }
+    if (isPopupRequest(url, disposition, features)) return { action: 'allow', createWindow: (options) => popupAsTab(options, opener, partition) };
+    newTab(url, { openerId: opener ? opener.id : null, background: disposition === 'background-tab' });
     return { action: 'deny' };
-  });
+  };
 }
 
 // A popup window the page opened with window.open(): host it in a tab view and keep window.opener working.
@@ -449,8 +553,12 @@ function popupAsTab(options, openerTab, partition) {
   const wc = view.webContents;
   const wid = wc.id;
   const id = nextTabId++;
-  const tab = { id, ws: activeWs, url: 'about:blank', title: 'Sign in', favicon: null, loading: true, groupId: null, view, lastShown: Date.now(), partition: part };
+  const tab = { id, ws: activeWs, url: 'about:blank', title: 'Sign in', favicon: null, loading: true, groupId: null, view, lastShown: Date.now(), partition: part, popup: true, openerId: openerTab ? openerTab.id : null };
   tabs.set(id, tab);
+  // the page that opened the popup must stay loaded until the popup is done, or the login can never finish
+  if (openerTab) openerTab.holds = (openerTab.holds || 0) + 1;
+  let released = false;
+  const release = () => { if (released) return; released = true; if (openerTab) openerTab.holds = Math.max(0, (openerTab.holds || 0) - 1); };
   const w = workspaces[tab.ws];
   let idx = w.tabIds.length;
   if (openerTab && openerTab.ws === tab.ws && w.tabIds.includes(openerTab.id)) { idx = w.tabIds.indexOf(openerTab.id) + 1; tab.groupId = openerTab.groupId; }
@@ -461,6 +569,7 @@ function popupAsTab(options, openerTab, partition) {
   const openerId = openerTab ? openerTab.id : null;
   // the page closes its own popup (window.close()) when the login is done: close the tab and go back to the opener
   wc.once('destroyed', () => {
+    release();
     if (tab.view !== view || !tabs.has(tab.id)) return;      // closed or unloaded by us, nothing to do
     tab.view = null; wcTabs.delete(wid);
     closeTab(tab.id, { silent: true });
@@ -535,9 +644,11 @@ function closeTab(id, { silent = false } = {}) {
   const tab = tabs.get(id);
   if (!tab) return;
   if (tab.groupId != null) syncSavedGroups();
-  if (tab.url && tab.url !== NEWTAB_URL) { closed.push({ url: tab.url, ws: tab.ws }); if (closed.length > 20) closed.shift(); }
-  if (fsTab === tab) { fsTab = null; win.setFullScreen(false); }
+  if (tab.url && tab.url !== NEWTAB_URL && !tab.popup) { closed.push({ url: tab.url, ws: tab.ws }); if (closed.length > 20) closed.shift(); }
+  if (fsTab === tab) { fsTab = null; leaveHtmlFullScreen(); }
+  const wasActive = workspaces[tab.ws].activeTabId === id;
   removeFromWs(tab);
+  if (wasActive && tab.popup && tab.openerId != null && tabs.has(tab.openerId) && tabs.get(tab.openerId).ws === tab.ws) workspaces[tab.ws].activeTabId = tab.openerId;
   destroyView(tab);
   tabs.delete(id);
   if (silent) return;
@@ -607,6 +718,23 @@ function cycleTab(d) {
   activate(ws.tabIds[(i + d + ws.tabIds.length) % ws.tabIds.length]);
 }
 function reopenClosed() { const c = closed.pop(); if (c) newTab(c.url, { ws: c.ws }); }
+// "Keep this tab loaded": the tab is loaded right now and is never unloaded, frozen or put to sleep (it shows in a lighter navy blue)
+function setKeepLoaded(t, on) {
+  if (!t) return;
+  t.keepLoaded = !!on;
+  if (t.keepLoaded && !t.view) createView(t);     // load it now, hidden unless it is the tab you are looking at
+  console.log(`[tabs] ${t.keepLoaded ? 'keeping' : 'no longer keeping'} loaded: ${hostOf(t.url) || t.title}`);
+  refresh();
+}
+// after the session is restored, bring back the tabs that must stay loaded, one at a time so start-up stays quick
+function loadKeptTabs() {
+  const kept = [...tabs.values()].filter((t) => t.keepLoaded && !t.view);
+  kept.forEach((t, i) => setTimeout(() => { if (tabs.has(t.id) && t.keepLoaded && !t.view) { createView(t); refresh(); } }, 1200 + i * 700));
+}
+function closeTabs(ids) {
+  for (const id of ids) closeTab(id, { silent: true });
+  if (workspaces[activeWs].tabIds.length === 0) newTab(); else refresh();
+}
 
 // ---------- sidebar app panels ----------
 function togglePanel(appId) {
@@ -615,11 +743,10 @@ function togglePanel(appId) {
   if (!panels[appId]) {
     prepSession(`persist:app-${appId}`);
     const view = new WebContentsView({ webPreferences: { preload: PRELOAD_TAB, sandbox: true, contextIsolation: true, partition: `persist:app-${appId}` } });
-    view.webContents.setWindowOpenHandler(({ url, features }) => {
-      if (/width=|height=/.test(features || '')) return { action: 'allow', createWindow: (options) => popupAsTab(options, null, `persist:app-${appId}`) };
-      newTab(url); return { action: 'deny' };
-    });
+    view.webContents.setWindowOpenHandler(makeOpenHandler(null, `persist:app-${appId}`));
     view.webContents.on('context-menu', (_e, p) => pageMenu(view.webContents, p, null));
+    view.webContents.on('enter-html-full-screen', () => { fsPanel = appId; enterHtmlFullScreen(); });
+    view.webContents.on('leave-html-full-screen', () => { if (fsPanel === appId) fsPanel = null; leaveHtmlFullScreen(); });
     win.contentView.addChildView(view);
     view.webContents.loadURL(APPS[appId]).catch(() => {});
     panels[appId] = { view, lastShown: Date.now() };
@@ -640,6 +767,7 @@ function sweep() {
     if (!t.view || t === act) continue;
     const wc = t.view.webContents;
     if (wc.isDestroyed()) { t.view = null; continue; }
+    if (isPinned(t)) continue;                       // "Keep this tab loaded": never frozen or unloaded
     if (settings().freezeTabs && !t.frozen && now - t.lastShown > 30000 && !wc.isCurrentlyAudible()) freezeTab(t);
     if (lim && now - t.lastShown > lim && !wc.isCurrentlyAudible()) { console.log(`[memory] unloaded idle tab: ${hostOf(t.url)}`); destroyView(t); }
   }
@@ -800,7 +928,19 @@ function buildMenu() {
       ...[0, 1, 2, 3].map((i) => ({ label: `Workspace ${i + 1}`, accelerator: `CmdOrCtrl+Alt+${i + 1}`, click: () => switchWs(i) })),
       { type: 'separator' },
       { label: 'Next Tab', accelerator: 'Ctrl+Tab', click: () => cycleTab(1) },
-      { label: 'Previous Tab', accelerator: 'Ctrl+Shift+Tab', click: () => cycleTab(-1) }
+      { label: 'Previous Tab', accelerator: 'Ctrl+Shift+Tab', click: () => cycleTab(-1) },
+      { label: 'Next Tab (Page Down)', accelerator: 'Ctrl+PageDown', visible: false, click: () => cycleTab(1) },
+      { label: 'Previous Tab (Page Up)', accelerator: 'Ctrl+PageUp', visible: false, click: () => cycleTab(-1) },
+      ...(isMac ? [{ label: 'Next Tab (Cmd+Shift+])', accelerator: 'Cmd+Shift+]', visible: false, click: () => cycleTab(1) }, { label: 'Previous Tab (Cmd+Shift+[)', accelerator: 'Cmd+Shift+[', visible: false, click: () => cycleTab(-1) }] : []),
+      { type: 'separator' },
+      // Chrome / Opera: Ctrl/Cmd+1..8 jump to that tab, 9 to the last one
+      ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => ({ label: `Go to tab ${n}`, accelerator: `CmdOrCtrl+${n}`, visible: false, click: () => { const ids = workspaces[activeWs].tabIds; const id = n === 9 ? ids[ids.length - 1] : ids[n - 1]; if (id != null) activate(id); } }))
+    ] },
+    { label: 'Bookmarks', submenu: [
+      { label: 'Bookmark This Page', accelerator: 'CmdOrCtrl+D', click: () => ipcMain.emit('bookmark:toggle') },
+      { label: 'Show Bookmarks Bar', accelerator: 'CmdOrCtrl+Shift+B', click: () => { const d = settings(); d.showBookmarksBar = !d.showBookmarksBar; settingsStore.save(); pushState(); broadcastToPages('settings', d); } },
+      { label: 'View Page Source', accelerator: 'CmdOrCtrl+U', click: () => { const t = activeTab(); if (t && /^https?:/.test(t.url)) newTab('view-source:' + t.url); } },
+      { label: 'Clear Browsing Data…', accelerator: 'CmdOrCtrl+Shift+Delete', click: () => openSettings('privacy') }
     ] },
     ...(isMac ? [{ role: 'windowMenu' }] : [])
   ];
@@ -821,11 +961,11 @@ function saveSession(sync) {
     v: 1, activeWs, nextGroupId, panelWidth, maximized: lastMaximized, bounds: lastBounds,
     workspaces: workspaces.map((w) => ({
       name: w.name, groups: w.groups,
-      activeIndex: w.tabIds.indexOf(w.activeTabId),
-      tabs: w.tabIds.map((id) => {
+      activeIndex: w.tabIds.filter((id) => !tabs.get(id).popup).indexOf(w.activeTabId),
+      tabs: w.tabIds.filter((id) => !tabs.get(id).popup).map((id) => {      // sign-in popups are not worth remembering
         const t = tabs.get(id);
         const fav = t.favicon && !(t.favicon.startsWith('data:') && t.favicon.length > 2000) ? t.favicon : null;
-        return { url: t.url, title: t.title, favicon: fav, groupId: t.groupId };
+        return { url: t.url, title: t.title, favicon: fav, groupId: t.groupId, keep: t.keepLoaded ? 1 : 0 };
       })
     }))
   };
@@ -845,7 +985,7 @@ function restoreSession() {
       const id = nextTabId++;
       const url = typeof st.url === 'string' && st.url ? st.url : NEWTAB_URL;
       const gid = w.groups.some((g) => g.id === st.groupId) ? st.groupId : null;
-      tabs.set(id, { id, ws: i, url, title: st.title || hostOf(url), favicon: st.favicon || null, loading: false, groupId: gid, view: null, lastShown: Date.now(), blocked: 0 });
+      tabs.set(id, { id, ws: i, url, title: st.title || hostOf(url), favicon: st.favicon || null, loading: false, groupId: gid, view: null, lastShown: Date.now(), blocked: 0, keepLoaded: !!st.keep });
       w.tabIds.push(id); total++;
     }
     normalizeOrder(w);
@@ -876,9 +1016,17 @@ function createWindow() {
     webPreferences: { preload: PRELOAD_UI, contextIsolation: true, sandbox: true }
   });
   ui = win.webContents;
-  if (isMac) win.setWindowButtonVisibility(false);   // hide the native buttons on the left
-  win.on('enter-full-screen', () => { fsBusy = false; pushState(); applyLayout(); });
-  win.on('leave-full-screen', () => { fsBusy = false; pushState(); applyLayout(); });
+  hideNativeButtons();   // hide the native buttons on the left
+  win.on('enter-full-screen', () => { fsDone(); pushState(); requestRelayout(); });
+  win.on('leave-full-screen', () => {
+    fsDone(); pushState(); requestRelayout();
+    // the window left full screen while a page was still in its own full screen (green button, Esc): let the page know
+    for (const wc of [fsTab?.view?.webContents, panels[fsPanel]?.view.webContents]) { try { if (wc && !wc.isDestroyed()) wc.executeJavaScript('document.fullscreenElement&&document.exitFullscreen()').catch(() => {}); } catch {} }
+    fsTab = null; fsPanel = null; htmlFsRestore = false;
+    if (minimizeAfterFs) { minimizeAfterFs = false; setTimeout(() => { if (win && !win.isDestroyed()) win.minimize(); }, 200); }   // yellow button pressed in full screen
+  });
+  for (const ev of ['resize', 'resized', 'maximize', 'unmaximize', 'restore', 'show', 'focus']) win.on(ev, () => { requestRelayout(); if (ev === 'restore' || ev === 'show' || ev === 'unmaximize' || ev === 'maximize') repaintViews(); });
+  win.on('moved', requestRelayout);                  // moving to a screen with another scale factor
   win.once('ready-to-show', () => { if (sessionStore.data.maximized) win.maximize(); win.show(); });
   win.on('close', () => saveSession(true));
   win.on('blur', () => { afHide(); extHide(); setTimeout(() => { if (dlOpen && dlView && !dlView.webContents.isFocused()) dlHide(); }, 200); });
@@ -889,29 +1037,40 @@ function createWindow() {
     else if (cmd === 'browser-forward') navigate(focusedPageWc(), 'forward');
   });
   win.loadFile(path.join(RENDERER_DIR, 'index.html'));
-  ui.once('did-finish-load', () => { if (!restoreSession()) newTab(); sessionReady = true; if (pendingExternalUrl) { newTab(pendingExternalUrl); pendingExternalUrl = null; } });
+  ui.once('did-finish-load', () => { if (!restoreSession()) newTab(); else loadKeptTabs(); sessionReady = true; if (pendingExternalUrl) { newTab(pendingExternalUrl); pendingExternalUrl = null; } });
 }
 
 // ---------- IPC ----------
 const isInternal = (e) => (e.senderFrame?.url || '').startsWith(RENDERER_PREFIX);
 
-let fsBusy = false;
 ipcMain.on('win:ctl', (e, action) => {
-  if (e.sender !== ui || !win) return;
+  if (e.sender !== ui || !win || win.isDestroyed()) return;
   if (action === 'close') win.close();
-  else if (action === 'min') win.minimize();
+  else if (action === 'min') {
+    if (win.isFullScreen()) { minimizeAfterFs = true; setWinFullScreen(false); }   // a full-screen window cannot be minimized: leave full screen first
+    else if (!win.isMinimized()) win.minimize();
+  }
   else if (action === 'fs') {
-    if (fsBusy) return;                       // ignore clicks while the window is still animating
-    fsBusy = true; setTimeout(() => { fsBusy = false; }, 1200);
-    win.setFullScreen(!win.isFullScreen());
+    if (fsTransition) return;                 // ignore clicks while the window is still animating
+    setWinFullScreen(!win.isFullScreen());
   }
 });
 ipcMain.on('tab:new', () => newTab());
 ipcMain.on('tab:activate', (_e, id) => activate(id));
 ipcMain.on('tab:close', (_e, id) => closeTab(id));
 ipcMain.on('tab:move', (_e, id, beforeId, gid) => moveTab(id, beforeId, gid));
-ipcMain.on('layout', (_e, r) => { contentRect = r; applyLayout(); });
+ipcMain.on('layout', (e, r) => {
+  if (e.sender !== ui || !r) return;
+  const x = Math.round(+r.x), y = Math.round(+r.y), width = Math.round(+r.width), height = Math.round(+r.height);
+  if (![x, y, width, height].every(Number.isFinite) || width < 50 || height < 50) return;   // a minimized or collapsed window reports nonsense: ignore it
+  contentRect = { x, y, width, height };
+  applyLayout();
+});
 ipcMain.on('overlay', (_e, b) => { overlayOpen = !!b; syncViews(); applyLayout(); });
+ipcMain.on('panel:close', (e) => {
+  const p = activePanel && panels[activePanel];
+  if (p && !p.view.webContents.isDestroyed() && e.sender === p.view.webContents) { activePanel = null; refresh(); }
+});
 ipcMain.on('ws:switch', (_e, i) => switchWs(i));
 ipcMain.on('panel:toggle', (_e, id) => togglePanel(id));
 ipcMain.on('open-settings', (_e, hash) => openSettings(hash));
@@ -953,13 +1112,18 @@ ipcMain.on('tab:menu', (_e, id) => {
     { label: 'Reload', click: () => (t.view ? t.view.webContents.reload() : activate(id)) },
     { label: 'Duplicate', click: () => newTab(t.url, { openerId: id }) },
     { type: 'separator' },
+    { label: 'Keep this tab loaded', type: 'checkbox', checked: !!t.keepLoaded, click: () => setKeepLoaded(t, !t.keepLoaded) },
+    ...(t.view && !t.view.webContents.isDestroyed() ? [{ label: t.view.webContents.isAudioMuted() ? 'Unmute tab' : 'Mute tab', click: () => { const wc = t.view && t.view.webContents; if (wc && !wc.isDestroyed()) { wc.setAudioMuted(!wc.isAudioMuted()); pushState(); } } }] : []),
+    { type: 'separator' },
     { label: 'Add to new group', click: () => { const gid = groupTab(id, null); setTimeout(() => { ui.focus(); ui.send('cmd', 'rename-group', gid); }, 60); } }
   ];
   const others = ws.groups.filter((g) => g.id !== t.groupId);
   if (others.length) tpl.push({ label: 'Add to group', submenu: others.map((g) => ({ label: g.name, click: () => groupTab(id, g.id) })) });
   if (t.groupId != null) tpl.push({ label: 'Remove from group', click: () => ungroupTab(id) });
   tpl.push({ label: 'Move to workspace', submenu: workspaces.map((w, i) => ({ label: w.name, enabled: i !== t.ws, click: () => moveToWs(id, i) })) },
-    { type: 'separator' }, { label: 'Close tab', click: () => closeTab(id) });
+    { type: 'separator' }, { label: 'Close tab', click: () => closeTab(id) },
+    { label: 'Close other tabs', enabled: ws.tabIds.length > 1, click: () => { ws.activeTabId = id; closeTabs(ws.tabIds.filter((x) => x !== id)); } },
+    { label: 'Close tabs to the right', enabled: ws.tabIds.indexOf(id) < ws.tabIds.length - 1, click: () => { const right = ws.tabIds.slice(ws.tabIds.indexOf(id) + 1); if (right.includes(ws.activeTabId)) ws.activeTabId = id; closeTabs(right); } });
   Menu.buildFromTemplate(tpl).popup({ window: win });
 });
 ipcMain.on('group:menu', (_e, gid) => {
@@ -1009,19 +1173,62 @@ ipcMain.handle('settings:set', (e, patch) => {
     if (k === 'panelMode' && !['split', 'overlay'].includes(patch[k])) continue;
     if (k === 'unloadMinutes' && ![0, 1, 2, 5, 10, 15, 30].includes(+patch[k])) continue;
     if (k === 'aiModel' && !GEMINI_MODELS.includes(patch[k])) continue;
+    if (k === 'terminalAgent' && !['pi', 'opencode', 'shell'].includes(patch[k])) continue;
+    if (k === 'dnsMode' && !['off', 'automatic', 'secure'].includes(patch[k])) continue;
+    if (k === 'dnsProvider' && !Object.keys(DNS_PROVIDERS).includes(patch[k])) continue;
+    if (k === 'dnsCustom') patch[k] = String(patch[k] || '').trim().slice(0, 300);
     d[k] = k === 'sidebarApps' ? { ...d.sidebarApps, ...patch.sidebarApps } : patch[k];
   }
   settingsStore.save();
+  if ('dnsMode' in patch || 'dnsProvider' in patch || 'dnsCustom' in patch) applyDns();
   pushState();
   broadcastToPages('settings', d);
   applyLayout();
   return d;
 });
+
+// ---------- secure DNS (DNS-over-HTTPS): for networks that block sites such as claude.ai by their DNS answers ----------
+// Chromium asks an encrypted DNS service instead of (or before) the network's own DNS. That gets around blocks that work by
+// lying about a site's address. It cannot get around a network that blocks the connection itself (by IP address or by
+// inspecting traffic): for that a VPN is needed.
+const DNS_PROVIDERS = {
+  cloudflare: { name: 'Cloudflare (1.1.1.1)', url: 'https://cloudflare-dns.com/dns-query' },
+  google: { name: 'Google Public DNS', url: 'https://dns.google/dns-query' },
+  quad9: { name: 'Quad9', url: 'https://dns.quad9.net/dns-query' },
+  adguard: { name: 'AdGuard (no filtering)', url: 'https://unfiltered.adguard-dns.com/dns-query' },
+  custom: { name: 'Custom', url: '' }
+};
+function dnsServers() {
+  const s = settings();
+  if (s.dnsProvider === 'custom') return /^https:\/\/[^\s]+$/i.test(s.dnsCustom || '') ? [s.dnsCustom] : [];
+  return [(DNS_PROVIDERS[s.dnsProvider] || DNS_PROVIDERS.cloudflare).url];
+}
+function applyDns() {
+  const s = settings(), mode = s.dnsMode || 'off';
+  try {
+    if (mode === 'off') app.configureHostResolver({ secureDnsMode: 'automatic', secureDnsServers: [], enableBuiltInResolver: isMac });   // Chromium's own default
+    else {
+      const servers = dnsServers();
+      if (!servers.length) { console.log('[dns] no valid secure DNS address, using the network DNS'); app.configureHostResolver({ secureDnsMode: 'off' }); return; }
+      app.configureHostResolver({ secureDnsMode: mode, secureDnsServers: servers, enableBuiltInResolver: true });
+    }
+    console.log(`[dns] secure DNS: ${mode}${mode === 'off' ? '' : ' via ' + dnsServers().join(', ')}`);
+  } catch (e) { console.log('[dns] could not change DNS settings:', e.message); }
+}
+ipcMain.handle('dns:test', async (e, host) => {
+  if (!isInternal(e)) return null;
+  const h = /^[a-z0-9.-]{3,100}$/i.test(String(host || '')) ? String(host) : 'claude.ai';
+  const t0 = Date.now();
+  try {
+    const r = await Promise.race([net.resolveHost(h), new Promise((_, rej) => setTimeout(() => rej(new Error('timed out')), 8000))]);
+    const ips = (r.endpoints || []).map((x) => x.address).slice(0, 3);
+    return { ok: ips.length > 0, host: h, ips, ms: Date.now() - t0 };
+  } catch (err) { return { ok: false, host: h, error: err.message, ms: Date.now() - t0 }; }
+});
 ipcMain.on('navigate-self', (e, text) => { if (isInternal(e)) e.sender.loadURL(normalize(text)).catch(() => {}); });
 ipcMain.handle('data:clear', async (e) => {
   if (!isInternal(e)) return false;
-  const s = session.fromPartition('persist:main');
-  await s.clearStorageData(); await s.clearCache();
+  for (const part of ['persist:main', ...preparedSessions]) { try { const s = session.fromPartition(part); await s.clearStorageData(); await s.clearCache(); } catch {} }
   histIndex.clear(); historyStore.data.items = []; historyStore.save();
   return true;
 });
@@ -1398,6 +1605,7 @@ ipcMain.handle('ai:clear-key', (e) => { if (isInternal(e)) { delete secretsStore
 const isTerminal = (e) => (e.senderFrame?.url || '').endsWith('/terminal.html');
 const termWc = () => { const p = panels.terminal; return p && !p.view.webContents.isDestroyed() ? p.view.webContents : null; };
 const opencodeDir = () => (app.isPackaged ? path.join(process.resourcesPath, 'app.asar.unpacked', 'opencode') : path.join(__dirname, '..', 'opencode'));
+const piDir = () => (app.isPackaged ? path.join(process.resourcesPath, 'app.asar.unpacked', 'pi') : path.join(__dirname, '..', 'pi'));
 const shq = (str) => "'" + String(str).replace(/'/g, "'\\''") + "'";
 function ptyStart(cols, rows) {
   if (ptyProc) { try { ptyProc.resize(cols, rows); } catch {} return { ok: true, replay: ptyBuf }; }
@@ -1407,8 +1615,9 @@ function ptyStart(cols, rows) {
   const home = app.getPath('home');
   const shell = win32 ? 'powershell.exe' : (process.env.SHELL || '/bin/zsh');
   // Start with opencode (via the scripts in the opencode folder), then fall back to a normal shell when it exits.
-  const script = path.join(opencodeDir(), win32 ? 'bootstrap.ps1' : 'bootstrap.sh');
-  const withOpencode = settings().terminalOpencode !== false && fs.existsSync(script);
+  const agent = ['pi', 'opencode', 'shell'].includes(settings().terminalAgent) ? settings().terminalAgent : 'opencode';
+  const script = path.join(agent === 'pi' ? piDir() : opencodeDir(), win32 ? 'bootstrap.ps1' : 'bootstrap.sh');
+  const withOpencode = agent !== 'shell' && fs.existsSync(script);      // (name kept: "with an agent")
   let args;
   if (win32) args = withOpencode ? ['-NoLogo', '-ExecutionPolicy', 'Bypass', '-NoExit', '-File', script] : ['-NoLogo', '-ExecutionPolicy', 'Bypass'];
   else args = withOpencode ? ['-l', '-i', '-c', `bash ${shq(script)}; exec ${shq(shell)} -l`] : ['-l'];
@@ -1416,8 +1625,8 @@ function ptyStart(cols, rows) {
   const env = { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'GXLite' };
   if (!win32) env.LANG = process.env.LANG || 'en_US.UTF-8';
   const extra = win32
-    ? [path.join(process.env.APPDATA || '', 'npm'), path.join(home, 'scoop', 'shims'), path.join(process.env.ProgramData || '', 'chocolatey', 'bin'), path.join(home, '.opencode', 'bin')]
-    : [path.join(home, '.opencode', 'bin'), '/opt/homebrew/bin', '/usr/local/bin', path.join(home, '.local', 'bin')];
+    ? [path.join(process.env.APPDATA || '', 'npm'), path.join(home, 'scoop', 'shims'), path.join(process.env.ProgramData || '', 'chocolatey', 'bin'), path.join(home, '.opencode', 'bin'), path.join(home, '.pi', 'bin')]
+    : [path.join(home, '.opencode', 'bin'), path.join(home, '.pi', 'bin'), '/opt/homebrew/bin', '/usr/local/bin', path.join(home, '.local', 'bin'), path.join(home, '.npm-global', 'bin'), path.join(home, '.bun', 'bin')];
   const pathKey = Object.keys(env).find((k) => k.toLowerCase() === 'path') || 'PATH';
   env[pathKey] = [...extra, env[pathKey] || ''].join(path.delimiter);
   let proc;
@@ -1432,10 +1641,19 @@ function ptyStart(cols, rows) {
     console.log(`[terminal] shell exited (${exitCode})`);
     const w = termWc(); if (w) w.send('pty:exit', exitCode);
   });
-  console.log(`[terminal] started ${shell}${withOpencode ? ' with opencode' : ''}`);
+  console.log(`[terminal] started ${shell}${withOpencode ? ' with ' + agent : ''}`);
   return { ok: true, replay: '' };
 }
 ipcMain.handle('pty:start', (e, c, r) => (isTerminal(e) ? ptyStart(Math.max(2, c | 0 || 80), Math.max(2, r | 0 || 24)) : { ok: false, error: 'denied' }));
+// terminal buttons: run one of our own scripts in the running shell (the path never comes from the page)
+ipcMain.handle('pty:run', (e, which) => {
+  if (!isTerminal(e) || !ptyProc) return false;
+  const win32 = process.platform === 'win32';
+  const script = path.join(piDir(), win32 ? 'setup.ps1' : 'setup.sh');
+  if (which !== 'pi-setup' || !fs.existsSync(script)) return false;
+  ptyProc.write(win32 ? `& '${script.replace(/'/g, "''")}'\r` : `bash ${shq(script)}\r`);
+  return true;
+});
 ipcMain.on('pty:write', (e, d) => { if (isTerminal(e) && ptyProc) ptyProc.write(String(d)); });
 ipcMain.on('pty:resize', (e, c, r) => { if (isTerminal(e) && ptyProc && c > 1 && r > 1) { try { ptyProc.resize(c | 0, r | 0); } catch {} } });
 ipcMain.handle('pty:kill', (e) => { if (isTerminal(e) && ptyProc) { const p = ptyProc; ptyProc = null; ptyBuf = ''; try { p.kill(); } catch {} } return true; });
@@ -1452,7 +1670,7 @@ function memSnapshot() {
   for (const t of tabs.values()) {
     const wc = t.view ? t.view.webContents : null, pid = pidOf(wc);
     if (pid) { used.add(pid); counts.set(pid, (counts.get(pid) || 0) + 1); }
-    rows.push({ kind: 'tab', id: t.id, name: t.title || hostOf(t.url), sub: `${hostOf(t.url)} · ${workspaces[t.ws].name}${t.frozen ? ' · frozen' : ''}`, loaded: !!pid, active: t === act, mb: mb(pid), pid });
+    rows.push({ kind: 'tab', id: t.id, name: t.title || hostOf(t.url), sub: `${hostOf(t.url)} · ${workspaces[t.ws].name}${t.frozen ? ' · frozen' : ''}${t.keepLoaded ? ' · kept loaded' : ''}`, loaded: !!pid, active: t === act, mb: mb(pid), pid, keep: !!t.keepLoaded });
   }
   for (const [id, p] of Object.entries(panels)) {
     const pid = pidOf(p.view.webContents);
@@ -1465,7 +1683,7 @@ function memSnapshot() {
   return { rows, total, pages, other: total - pages, unloadMinutes: settings().unloadMinutes ?? 5 };
 }
 ipcMain.handle('mem:get', (e) => (isInternal(e) ? memSnapshot() : null));
-ipcMain.on('mem:unload', (e, id) => { if (!isInternal(e)) return; const t = tabs.get(id); if (t && t !== activeTab()) { destroyView(t); pushState(); } });
+ipcMain.on('mem:unload', (e, id) => { if (!isInternal(e)) return; const t = tabs.get(id); if (t && t !== activeTab() && !isPinned(t)) { destroyView(t); pushState(); } });
 ipcMain.on('mem:unload-panel', (e, id) => {
   if (!isInternal(e) || id === activePanel || !panels[id]) return;
   try { win.contentView.removeChildView(panels[id].view); panels[id].view.webContents.close(); } catch {}
@@ -1476,7 +1694,7 @@ ipcMain.on('mem:unload-all', (e) => {
   let n = 0;
   const act = activeTab();
   for (const t of tabs.values()) {
-    if (t === act || !t.view) continue;
+    if (t === act || !t.view || isPinned(t)) continue;
     if (!t.view.webContents.isDestroyed() && t.view.webContents.isCurrentlyAudible()) continue;
     destroyView(t); n++;
   }
@@ -2028,6 +2246,12 @@ function setupExtensionApis(ses) {
   try {
     const { ElectronChromeExtensions } = require('electron-chrome-extensions');
     const tabOf = (wc) => wcTabs.get(wc.id);
+    // electron-chrome-extensions freezes `chrome` at the end of its own preload, after which nothing can be added to it.
+    // So the stand-ins (tabGroups, sidePanel, downloads) are registered BEFORE it (this one), and a second copy AFTER it
+    // (below) wraps chrome.tabs.query. Both are the same idempotent file.
+    const stubs = path.join(__dirname, 'ext-stubs-preload.js');
+    ses.registerPreloadScript({ id: 'gx-stubs-pre-frame', type: 'frame', filePath: stubs });
+    ses.registerPreloadScript({ id: 'gx-stubs-pre-sw', type: 'service-worker', filePath: stubs });
     extApi = new ElectronChromeExtensions({
       license: EXT_API_LICENSE,
       session: ses,
@@ -2058,9 +2282,8 @@ function setupExtensionApis(ses) {
       }
     });
     // stand-ins for APIs Electron does not have at all (sidePanel, tabGroups), so extensions that call them do not crash
-    const stubs = path.join(__dirname, 'ext-stubs-preload.js');
-    ses.registerPreloadScript({ type: 'service-worker', filePath: stubs });
-    ses.registerPreloadScript({ type: 'frame', filePath: stubs });
+    ses.registerPreloadScript({ id: 'gx-stubs-post-frame', type: 'frame', filePath: stubs });
+    ses.registerPreloadScript({ id: 'gx-stubs-post-sw', type: 'service-worker', filePath: stubs });
     for (const t of tabs.values()) if (t.view && !t.view.webContents.isDestroyed()) extTrack(t.view.webContents);
     console.log('[extensions] chrome.tabs, chrome.windows, chrome.contextMenus and related APIs enabled');
   } catch (e) { extApi = null; console.log('[extensions] browser API support unavailable (run npm install):', e.message); }
@@ -2469,7 +2692,7 @@ ipcMain.on('resize:start', () => {
   clearInterval(resizeTimer);
   resizeStart = { x: c0.x, w: w0 };
   resizeTimer = setInterval(() => {
-    if (!resizeStart) return;
+    if (!resizeStart || !activePanel || !win || win.isDestroyed() || !win.isFocused()) { clearInterval(resizeTimer); resizeStart = null; return; }   // drag ended without a mouse-up (panel closed, window lost focus)
     setPanelWidth(resizeStart.w + (screen.getCursorScreenPoint().x - resizeStart.x));
   }, 16);
 });
@@ -2487,11 +2710,17 @@ ipcMain.handle('console:clear', (e) => { if (isInternal(e)) { logBuf.length = 0;
 // ---------- lifecycle ----------
 app.whenReady().then(() => {
   UA = app.userAgentFallback.replace(/\s(Electron|gx-lite|GX Lite)\/\S+/gi, '');
+  app.userAgentFallback = UA;      // sessions made later (popups, service workers, net.fetch) look like Chrome too: Google refuses sign-in from "Electron"
   prepSession('persist:main');
   settingsStore = makeStore('settings', DEFAULT_SETTINGS);
   const sd = settingsStore.data;
   sd.sidebarApps = { ...DEFAULT_SETTINGS.sidebarApps, ...sd.sidebarApps };
   if (!sd.themeV) { sd.accent = DEFAULT_SETTINGS.accent; sd.wallpaper = DEFAULT_SETTINGS.wallpaper; sd.themeV = 2; settingsStore.save(); } // one-time move to the blue theme
+  if ((sd.settingsV || 0) < 3) {          // 0.3.0: apps float over the page again; keep an earlier "no terminal agent" choice
+    sd.panelMode = 'overlay';
+    if (sd.terminalOpencode === false) sd.terminalAgent = 'shell';
+    sd.settingsV = 3; settingsStore.save();
+  }
   bmStore = makeStore('bookmarks', DEFAULT_BOOKMARKS);
   if ((bmStore.data.bmV || 0) < 6) {
     const have = (re) => bmStore.data.items.some((b) => re.test(b.url));
@@ -2513,6 +2742,7 @@ app.whenReady().then(() => {
   vault = new Vault(path.join(app.getPath('userData'), 'vault.json'), safeStorage);
   panelWidth = sessionStore.data.panelWidth || 420;
   console.log(`[gx-lite] starting (Electron ${process.versions.electron}, Chromium ${process.versions.chrome})`);
+  if (settings().dnsMode !== 'off') applyDns();
   createWindow();
   buildMenu();
   setupExtensions();

@@ -1,89 +1,109 @@
 'use strict';
 // Runs in extension pages and extension background workers (never in normal web pages).
 // Adds the chrome.* APIs Electron does not have, so extensions that use them work instead of crashing with
-// "Cannot read properties of undefined": chrome.tabGroups, chrome.tabs.group/ungroup, chrome.downloads and chrome.sidePanel.
-// The real work happens in the main process (src/main.js, 'gx:ext').
+// "Cannot read properties of undefined (reading 'query')": chrome.tabGroups, chrome.tabs.group/ungroup,
+// chrome.downloads and chrome.sidePanel. The real work happens in the main process (src/main.js, 'gx:ext').
+//
+// IMPORTANT (fixed in 0.3.0): electron-chrome-extensions ends its own preload with Object.freeze(chrome), so nothing can be
+// ADDED to `chrome` after it has run. This file is therefore registered twice (see setupExtensionApis in main.js):
+//   1. before electron-chrome-extensions: `chrome` is still open, so the missing namespaces are added here
+//      (and tabs.group/ungroup are put on the tabs object, which electron-chrome-extensions copies);
+//   2. after it: chrome.tabs is now the final object, so chrome.tabs.query gets the groupId filter and sleeping tabs.
+// Both runs do the same idempotent work; whatever is already there is left alone.
 const { contextBridge, ipcRenderer } = require('electron');
+
+function installGx(call) {
+  const c = globalThis.chrome;
+  if (!c) return;
+  const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+  const ev = () => ({ addListener() {}, removeListener() {}, hasListener() { return false; }, hasListeners() { return false; } });
+  const clean = (err) => String((err && err.message) || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+  // add a property, whatever state `chrome` is in (frozen objects refuse, and that must never throw)
+  const put = (obj, name, value) => {
+    if (!obj || obj[name]) return false;
+    try { obj[name] = value; } catch (e) { /* frozen or locked */ }
+    if (obj[name]) return true;
+    try { Object.defineProperty(obj, name, { value, enumerable: true, configurable: true, writable: true }); } catch (e) { /* frozen or locked */ }
+    return !!obj[name];
+  };
+  // chrome APIs take a callback or return a promise: do both
+  const settle = (promise, args) => {
+    const cb = args.find((a) => typeof a === 'function');
+    if (!cb) return promise.catch((err) => { throw new Error(clean(err)); });
+    promise.then((v) => { try { cb(v); } catch (e) {} }, (err) => {
+      try { Object.defineProperty(c.runtime, 'lastError', { value: { message: clean(err) }, configurable: true }); } catch (e) {}
+      try { cb(); } catch (e) {}
+      try { Object.defineProperty(c.runtime, 'lastError', { value: undefined, configurable: true }); } catch (e) {}
+    });
+    return undefined;
+  };
+  const fn = (value) => function (...args) { return settle(Promise.resolve(value), args); };
+  const obj = (v) => (v && typeof v === 'object' ? clone(v) : {});
+
+  // chrome.sidePanel: GX Lite has no side panel for extensions, so these do nothing
+  put(c, 'sidePanel', { setOptions: fn(), getOptions: fn({}), setPanelBehavior: fn(), getPanelBehavior: fn({ openPanelOnActionClick: false }), open: fn(), onOpened: ev(), onClosed: ev() });
+
+  // chrome.tabGroups: backed by GX Lite's own tab groups
+  put(c, 'tabGroups', {
+    TAB_GROUP_ID_NONE: -1,
+    query: (...a) => settle(call('groups.query', obj(a[0])), a),
+    get: (...a) => settle(call('groups.get', a[0]), a),
+    update: (...a) => settle(call('groups.update', { id: a[0], props: obj(a[1]) }), a),
+    move: (...a) => settle(call('groups.get', a[0]), a),
+    onCreated: ev(), onUpdated: ev(), onMoved: ev(), onRemoved: ev()
+  });
+
+  // chrome.downloads: saves through GX Lite's own downloads (so you still choose where it goes)
+  const toDataUrl = (blob) => new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = () => rej(fr.error); fr.readAsDataURL(blob); });
+  put(c, 'downloads', {
+    download: (...a) => {
+      const o = obj(a[0]);
+      const go = (url) => call('downloads.download', { url, filename: o.filename });
+      const p = typeof o.url === 'string' && o.url.startsWith('blob:') ? fetch(o.url).then((r) => r.blob()).then(toDataUrl).then(go) : go(o.url);
+      return settle(p, a);
+    },
+    search: (...a) => settle(Promise.resolve([]), a),
+    pause: fn(), resume: fn(), cancel: fn(), erase: fn([]), showDefaultFolder() {}, show() {}, open() {},
+    onCreated: ev(), onChanged: ev(), onErased: ev(), onDeterminingFilename: ev()
+  });
+
+  // chrome.tabs: electron-chrome-extensions builds the final object from whatever is here, so group/ungroup go in before it runs.
+  // (Before it runs chrome.tabs may not exist yet: create a plain object for it to copy.)
+  if (!c.tabs) put(c, 'tabs', {});
+  const tabs = c.tabs;
+  if (tabs) {
+    put(tabs, 'group', (...a) => settle(call('tabs.group', obj(a[0])), a));
+    put(tabs, 'ungroup', (...a) => settle(call('tabs.ungroup', clone([].concat(a[0]))), a));
+    // chrome.tabs.query: add the groupId filter, and include "sleeping" tabs (tabs GX Lite has unloaded to save memory).
+    // Only the final chrome.tabs.query is wrapped (the second run), never the placeholder that does not have one yet.
+    if (typeof tabs.query === 'function' && !tabs.query.__gx) {
+      const orig = tabs.query.bind(tabs);
+      const query = (...a) => {
+        const info = obj(a[0]);
+        const base = Object.assign({}, info);
+        delete base.groupId;
+        const live = new Promise((resolve, reject) => {
+          try { const r = orig(base, (res) => resolve(res || [])); if (r && typeof r.then === 'function') r.then(resolve, reject); } catch (e) { reject(e); }
+        });
+        const all = Promise.all([live, call('tabs.sleeping', info).catch(() => [])]).then(([now, asleep]) => {
+          const list = (now || []).filter((t) => info.groupId === undefined || (t.groupId === undefined ? -1 : t.groupId) === info.groupId);
+          return list.concat(asleep || []);
+        });
+        return settle(all, a);
+      };
+      query.__gx = true;
+      try { tabs.query = query; } catch (e) {}
+    }
+  }
+}
+
 if (typeof location !== 'undefined' && location.protocol === 'chrome-extension:') {
   const call = (op, payload) => ipcRenderer.invoke('gx:ext', op, payload);
+  const isolated = typeof process !== 'undefined' && process.contextIsolated !== false;   // service workers have no isolated world
   try {
-    contextBridge.executeInMainWorld({
-      args: [call],
-      func: (call) => {
-        const c = globalThis.chrome;
-        if (!c) return;
-        const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
-        const ev = () => ({ addListener() {}, removeListener() {}, hasListener() { return false; }, hasListeners() { return false; } });
-        const clean = (err) => String((err && err.message) || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
-        // chrome APIs take a callback or return a promise: do both
-        const settle = (promise, args) => {
-          const cb = args.find((a) => typeof a === 'function');
-          if (!cb) return promise.catch((err) => { throw new Error(clean(err)); });
-          promise.then((v) => { try { cb(v); } catch (e) {} }, (err) => {
-            try { Object.defineProperty(c.runtime, 'lastError', { value: { message: clean(err) }, configurable: true }); } catch (e) {}
-            try { cb(); } catch (e) {}
-            try { Object.defineProperty(c.runtime, 'lastError', { value: undefined, configurable: true }); } catch (e) {}
-          });
-          return undefined;
-        };
-        const fn = (value) => function (...args) { return settle(Promise.resolve(value), args); };
-        const obj = (v) => (v && typeof v === 'object' ? clone(v) : {});
-
-        // chrome.sidePanel: GX Lite has no side panel for extensions, so these do nothing
-        if (!c.sidePanel) c.sidePanel = { setOptions: fn(), getOptions: fn({}), setPanelBehavior: fn(), getPanelBehavior: fn({ openPanelOnActionClick: false }), open: fn(), onOpened: ev(), onClosed: ev() };
-
-        // chrome.tabGroups: backed by GX Lite's own tab groups
-        if (!c.tabGroups) {
-          c.tabGroups = {
-            TAB_GROUP_ID_NONE: -1,
-            query: (...a) => settle(call('groups.query', obj(a[0])), a),
-            get: (...a) => settle(call('groups.get', a[0]), a),
-            update: (...a) => settle(call('groups.update', { id: a[0], props: obj(a[1]) }), a),
-            move: (...a) => settle(call('groups.get', a[0]), a),
-            onCreated: ev(), onUpdated: ev(), onMoved: ev(), onRemoved: ev()
-          };
-        }
-
-        if (c.tabs) {
-          if (!c.tabs.group) c.tabs.group = (...a) => settle(call('tabs.group', obj(a[0])), a);
-          if (!c.tabs.ungroup) c.tabs.ungroup = (...a) => settle(call('tabs.ungroup', clone([].concat(a[0]))), a);
-          // chrome.tabs.query: add the groupId filter, and include "sleeping" tabs (tabs GX Lite has unloaded to save memory)
-          if (c.tabs.query && !c.tabs.query.__gx) {
-            const orig = c.tabs.query.bind(c.tabs);
-            const query = (...a) => {
-              const info = obj(a[0]);
-              const base = Object.assign({}, info);
-              delete base.groupId;
-              const live = new Promise((resolve, reject) => {
-                try { const r = orig(base, (res) => resolve(res || [])); if (r && typeof r.then === 'function') r.then(resolve, reject); } catch (e) { reject(e); }
-              });
-              const all = Promise.all([live, call('tabs.sleeping', info).catch(() => [])]).then(([now, asleep]) => {
-                const list = (now || []).filter((t) => info.groupId === undefined || (t.groupId === undefined ? -1 : t.groupId) === info.groupId);
-                return list.concat(asleep || []);
-              });
-              return settle(all, a);
-            };
-            query.__gx = true;
-            try { c.tabs.query = query; } catch (e) {}
-          }
-        }
-
-        // chrome.downloads: saves through GX Lite's own downloads (so you still choose where it goes)
-        if (!c.downloads) {
-          const toDataUrl = (blob) => new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = () => rej(fr.error); fr.readAsDataURL(blob); });
-          c.downloads = {
-            download: (...a) => {
-              const o = obj(a[0]);
-              const go = (url) => call('downloads.download', { url, filename: o.filename });
-              const p = typeof o.url === 'string' && o.url.startsWith('blob:') ? fetch(o.url).then((r) => r.blob()).then(toDataUrl).then(go) : go(o.url);
-              return settle(p, a);
-            },
-            search: (...a) => settle(Promise.resolve([]), a),
-            pause: fn(), resume: fn(), cancel: fn(), erase: fn([]), showDefaultFolder() {}, show() {}, open() {},
-            onCreated: ev(), onChanged: ev(), onErased: ev(), onDeterminingFilename: ev()
-          };
-        }
-      }
-    });
-  } catch (e) { /* older Electron: nothing is added */ }
+    if (isolated && contextBridge && typeof contextBridge.executeInMainWorld === 'function') contextBridge.executeInMainWorld({ args: [call], func: installGx });
+    else installGx(call);
+  } catch (e) {
+    try { installGx(call); } catch (e2) { /* older Electron: nothing is added */ }
+  }
 }

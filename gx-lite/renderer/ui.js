@@ -172,7 +172,7 @@
       }
       if (g?.collapsed && t.id !== w.activeTabId) continue;
       const fav = t.loading ? '<span class="fav spin"></span>' : t.favicon ? `<img class="fav" src="${esc(t.favicon)}" alt="">` : '<span class="fav ph"></span>';
-      html += `<div class="tab${t.id === w.activeTabId ? ' active' : ''}${t.discarded ? ' discarded' : ''}" data-id="${t.id}" data-gid="${t.groupId ?? ''}"${g ? ` style="--gc:${esc(g.color)}"` : ''} title="${esc(t.title)}">${fav}<span class="tab-title">${esc(t.title)}</span><button class="tab-close" data-close="${t.id}" title="Close tab">${svg('x')}</button></div>`;
+      html += `<div class="tab${t.id === w.activeTabId ? ' active' : ''}${t.discarded ? ' discarded' : ''}${t.keep ? ' keep' : ''}" data-id="${t.id}" data-gid="${t.groupId ?? ''}"${g ? ` style="--gc:${esc(g.color)}"` : ''} title="${esc(t.title)}">${fav}<span class="tab-title">${esc(t.title)}</span><button class="tab-close" data-close="${t.id}" title="Close tab">${svg('x')}</button></div>`;
     }
     $('#tabs').innerHTML = html;
   }
@@ -442,6 +442,7 @@
     else if (c === 'downloads') gx.downloadsMenu(dlRect());
     else if (c === 'focus-address') { addr.focus(); addr.select(); }
     else if (c === 'omni-commit') { addr.value = a; gx.go(a, null); setMode(null); addr.blur(); }
+    else if (c === 'relayout') reportLayout(true);
     else if (c === 'rename-group') setTimeout(() => { const chip = document.querySelector(`.group-chip[data-g="${a}"]`); if (chip) startRename(chip); }, 80);
   });
 
@@ -449,10 +450,22 @@
   if (gx.platform === 'darwin') window.addEventListener('mouseup', (e) => { if (e.button === 3) gx.nav('back'); else if (e.button === 4) gx.nav('forward'); });
 
   // ---------- content area placeholder -> native view bounds ----------
-  new ResizeObserver(() => {
+  // Reported on every size change, on window resize / focus / becoming visible again (after minimize or full screen), and when
+  // the main process asks. A collapsed rectangle (minimized window) is never sent.
+  let lastRect = '';
+  function reportLayout(force) {
     const r = $('#content').getBoundingClientRect();
-    gx.layout({ x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) });
-  }).observe($('#content'));
+    if (r.width < 50 || r.height < 50) return;
+    const o = { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) };
+    const key = `${o.x},${o.y},${o.width},${o.height}`;
+    if (key === lastRect && !force) return;
+    lastRect = key;
+    gx.layout(o);
+  }
+  new ResizeObserver(() => reportLayout()).observe($('#content'));
+  window.addEventListener('resize', () => requestAnimationFrame(() => reportLayout()));
+  window.addEventListener('focus', () => reportLayout(true));
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) reportLayout(true); });
 
-  gx.onState((s) => { S = s; render(); if (!$('#tabsearch').hidden) renderTS(); });
+  gx.onState((s) => { S = s; render(); reportLayout(); if (!$('#tabsearch').hidden) renderTS(); });
 })();

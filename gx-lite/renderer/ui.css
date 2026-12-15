@@ -29,6 +29,11 @@ svg{width:16px;height:16px;display:block}
 .tab.active::before{content:"";position:absolute;left:0;right:0;top:0;height:2px;background:var(--accent)}
 .tab::after{content:"";position:absolute;left:8px;right:8px;bottom:0;height:2px;border-radius:2px;background:var(--gc)}
 .tab.discarded .tab-title{opacity:.55}
+/* "Keep this tab loaded": a lighter navy blue so you can see which tabs are kept alive */
+.tab.keep{background:#1d3566;color:#dbe6ff}
+.tab.keep:hover{background:#244080}
+.tab.keep.active{background:#2a4a8f;color:#fff}
+.tab.keep .tab-title{opacity:1}
 .fav{width:14px;height:14px;flex:none;border-radius:3px;object-fit:cover}
 .fav.ph{background:var(--line);border-radius:50%}
 .fav.spin{background:none;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:sp .7s linear infinite}

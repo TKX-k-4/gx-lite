@@ -71,6 +71,8 @@ if (location.protocol === 'file:' && /\/renderer\/(newtab|settings|console|termi
     ptyWrite: (d) => ipcRenderer.send('pty:write', d),
     ptyResize: (c, r) => ipcRenderer.send('pty:resize', c, r),
     ptyKill: () => ipcRenderer.invoke('pty:kill'),
+    ptyRun: (w) => ipcRenderer.invoke('pty:run', w),
+    dnsTest: (h) => ipcRenderer.invoke('dns:test', h),
     onPtyData: (cb) => ipcRenderer.on('pty:data', (_e, d) => cb(d)),
     onPtyExit: (cb) => ipcRenderer.on('pty:exit', (_e, c) => cb(c)),
     clearData: () => ipcRenderer.invoke('data:clear')

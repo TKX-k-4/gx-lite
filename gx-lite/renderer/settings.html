@@ -54,7 +54,7 @@
   </section>
   <section id="terminal">
     <h2>Terminal</h2>
-    <div class="row"><div><div>Start with opencode</div><div class="sub">Opens opencode when the terminal starts, and offers to install it if it is missing. Quit opencode to get a normal shell. Takes effect the next time the terminal starts (press Restart in it).</div></div><input type="checkbox" class="tg" id="termoc"></div>
+    <div class="row"><div><div>Start with</div><div class="sub">Pi (the minimal terminal coding agent), opencode, or just a normal shell. Pi and opencode offer to install themselves if they are missing; Pi also offers its popular extensions and Playwright. Quit the agent to land in a normal shell. Takes effect the next time the terminal starts (press Restart in it).</div></div><select id="termagent" class="sel"><option value="pi">Pi</option><option value="opencode">opencode</option><option value="shell">Plain shell</option></select></div>
   </section>
   <section id="ai">
     <h2>Page summarizer</h2>
@@ -62,11 +62,18 @@
     <div class="row"><input type="password" id="ai-key" class="txt" placeholder="AIza..." autocomplete="off" spellcheck="false"><button class="btn" id="ai-getkey">Get a free key</button><button class="btn" id="ai-save">Save</button><button class="btn" id="ai-clear">Remove</button></div>
     <div class="row"><span>Model</span><select id="aiModel" class="sel"><option value="gemini-3.8-flash">Gemini 3.8 Flash (smartest)</option><option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite (fastest, cheapest)</option></select></div>
   </section>
-  <section>
+  <section id="privacy">
     <h2>Privacy</h2>
     <div class="row"><div><div>Search suggestions</div><div class="sub">Sends what you type in the address bar to Google to show suggestions.</div></div><input type="checkbox" class="tg" id="suggest"></div>
     <div class="row"><div><div>Clear browsing data</div><div class="sub">Signs you out of sites and removes cookies, storage and cache for tabs.</div></div><button class="btn" id="clear">Clear data</button></div>
     <div class="msg" id="msg" style="padding:0 0 12px"></div>
+  </section>
+  <section id="dns">
+    <h2>Secure DNS (for blocked sites)</h2>
+    <div class="row"><div><div>Secure DNS</div><div class="sub">If your network (school, work, ISP) blocks sites like claude.ai, it often does so through its DNS answers. Secure DNS asks an encrypted DNS service instead. <b>Automatic</b> tries it first and falls back to your network's DNS. <b>Always</b> uses only secure DNS (better for getting around blocks, but nothing loads if the service itself is blocked). It cannot get around blocks that cut the connection itself. For those you need a VPN.</div></div><select id="dnsMode" class="sel"><option value="off">Off (network DNS)</option><option value="automatic">Automatic</option><option value="secure">Always</option></select></div>
+    <div class="row"><span>Provider</span><select id="dnsProvider" class="sel"><option value="cloudflare">Cloudflare (1.1.1.1)</option><option value="google">Google Public DNS</option><option value="quad9">Quad9</option><option value="adguard">AdGuard (no filtering)</option><option value="custom">Custom…</option></select></div>
+    <div class="row" id="dnsCustomRow" hidden><input id="dnsCustom" class="txt" placeholder="https://your-resolver.example/dns-query" spellcheck="false" autocomplete="off"></div>
+    <div class="row"><div><div>Test</div><div class="sub" id="dns-status">Looks up claude.ai with the settings above.</div></div><button class="btn" id="dns-test">Test now</button></div>
   </section>
   <section>
     <h2>Extensions and profiles</h2>
