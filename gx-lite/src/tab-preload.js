@@ -9,6 +9,25 @@ if (process.platform === 'darwin') {
   }, true);
 }
 
+// Google's sign-in and AI Studio look at navigator.userAgentData: if it lists an "Electron" brand, take it out and show the usual
+// "Google Chrome" entry (the user agent text and the sec-ch-ua header are cleaned in the main process). Only on Google's own sites.
+if (/(^|\.)(google\.[a-z.]{2,6}|googleapis\.com|gstatic\.com|google\.dev)$/i.test(location.hostname)) {
+  try {
+    contextBridge.executeInMainWorld({ func: () => {
+      const ud = navigator.userAgentData;
+      if (!ud || !ud.brands.some((b) => /electron/i.test(b.brand))) return;
+      const fix = (list) => {
+        const out = list.filter((b) => !/electron/i.test(b.brand)), c = out.find((b) => b.brand === 'Chromium');
+        if (c && !out.some((b) => b.brand === 'Google Chrome')) out.push({ brand: 'Google Chrome', version: c.version });
+        return out;
+      };
+      const proto = Object.getPrototypeOf(ud), bd = Object.getOwnPropertyDescriptor(proto, 'brands'), hv = proto.getHighEntropyValues;
+      if (bd && bd.get) Object.defineProperty(proto, 'brands', { get() { return fix(bd.get.call(this)); }, configurable: true });
+      if (hv) proto.getHighEntropyValues = function (hints) { return hv.call(this, hints).then((r) => { if (r.brands) r.brands = fix(r.brands); if (r.fullVersionList) r.fullVersionList = fix(r.fullVersionList); return r; }); };
+    } });
+  } catch { /* older Electron: the header fix still applies */ }
+}
+
 // Only our own pages (new tab, settings) get an API.
 if (location.protocol === 'file:' && /\/renderer\/(newtab|settings|console|terminal|memory|history|passwords|profiles|extensions|authenticator)\.html$/.test(location.pathname)) {
   contextBridge.exposeInMainWorld('gx', {

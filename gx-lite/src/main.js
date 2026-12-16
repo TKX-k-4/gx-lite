@@ -112,7 +112,7 @@ const APPS = {
 // 0.3.0: sidebar apps float over the page by default (like Opera GX). terminalAgent: 'pi' | 'opencode' | 'shell'.
 // dnsMode: 'off' (system DNS) | 'automatic' (secure DNS first, system DNS as a fallback) | 'secure' (secure DNS only)
 const DEFAULT_SETTINGS = {
-  accent: '#3b82f6', wallpaper: 'default', wallpaperImage: '', adBlock: true, panelMode: 'overlay', terminalAgent: 'opencode', tabLayout: 'horizontal', vtabsCompact: false, adaptiveBandwidth: true, dnsMode: 'off', dnsProvider: 'cloudflare', dnsCustom: '', searchSuggest: true, aiModel: 'gemini-3.8-flash', unloadMinutes: 5, lowMemory: false, terminalOpencode: true, freezeTabs: false, spellcheck: true, savePasswords: true, autofillPasswords: true, autofillProfile: true, saveHistory: true,
+  accent: '#3b82f6', wallpaper: 'default', wallpaperImage: '', adBlock: true, panelMode: 'overlay', terminalAgent: 'opencode', tabLayout: 'horizontal', vtabsCompact: false, adaptiveBandwidth: true, shareWorkspaceLogins: true, appsFollowWorkspace: false, dnsMode: 'off', dnsProvider: 'cloudflare', dnsCustom: '', searchSuggest: true, aiModel: 'gemini-3.8-flash', unloadMinutes: 5, lowMemory: false, terminalOpencode: true, freezeTabs: false, spellcheck: true, savePasswords: true, autofillPasswords: true, autofillProfile: true, saveHistory: true,
   showClock: true, showSpeedDial: true, showBookmarksBar: true,
   sidebarApps: { discord: true, youtube: true, wikipedia: true, claude: true, perplexity: true, github: true, spotify: true, zai: true, gmail: true }
 };
@@ -209,16 +209,58 @@ function adHandler(details, cb) {
   cb({ cancel: true });
 }
 
+// Google's sign-in and AI Studio check that the browser is a real Chrome. The user agent text is cleaned already; the client-hint
+// header (sec-ch-ua) must agree with it, so an "Electron" entry is dropped and the usual "Google Chrome" entry added.
+function chromeBrands(value) {
+  const items = String(value).split(',').map((x) => x.trim()).filter((x) => x && !/electron/i.test(x));
+  const chromium = items.find((x) => /^"Chromium"/i.test(x));
+  if (chromium && !items.some((x) => /^"Google Chrome"/i.test(x))) items.push(chromium.replace(/^"Chromium"/i, '"Google Chrome"'));
+  return items.join(', ');
+}
+const GOOGLE_URLS = ['https://*.google.com/*', 'https://*.googleapis.com/*', 'https://*.gstatic.com/*', 'https://*.googleusercontent.com/*', 'https://*.google.dev/*'];
 function prepSession(partition) {
   const s = session.fromPartition(partition);
   if (!preparedSessions.has(partition)) {
     preparedSessions.add(partition);
     s.setUserAgent(UA);
+    s.webRequest.onBeforeSendHeaders({ urls: GOOGLE_URLS }, (d, cb) => {
+      const h = d.requestHeaders, k = Object.keys(h).find((x) => x.toLowerCase() === 'sec-ch-ua');
+      if (k && /electron/i.test(String(h[k]))) { h[k] = chromeBrands(h[k]); return cb({ requestHeaders: h }); }
+      cb({});
+    });
     s.setPermissionRequestHandler((_wc, perm, cb) => cb(ALLOWED_PERMS.has(perm)));
     s.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, adHandler);
     s.on('will-download', (_e, item) => onWillDownload(item));
   }
   return s;
+}
+
+// ---------- logins: which cookie jar (session) a tab or a sidebar app uses ----------
+// shareWorkspaceLogins (on by default): every workspace uses the main session, so you sign in once for all of them.
+//   Off: workspace 1 keeps the main session (your existing logins) and every other workspace gets its own (persist:ws-N).
+// appsFollowWorkspace (off by default): sidebar apps use the session of the workspace you are in, instead of a login of their own.
+// (Extensions are loaded into the main session only, so they do not run in a separate workspace session.)
+const wsPartition = (i) => (settings().shareWorkspaceLogins !== false || i === 0 ? 'persist:main' : `persist:ws-${i}`);
+const panelPartition = (appId) => (settings().appsFollowWorkspace && /^https?:/.test(APPS[appId] || '') ? wsPartition(activeWs) : `persist:app-${appId}`);
+function dropPanel(id) {
+  const p = panels[id];
+  if (!p) return;
+  try { win.contentView.removeChildView(p.view); p.view.webContents.close(); } catch {}
+  delete panels[id];
+  if (fsPanel === id) fsPanel = null;
+}
+// after a setting or the workspace changed: whatever is loaded in the wrong session is closed and loaded again in the right one
+function resyncSessions() {
+  if (!win || win.isDestroyed()) return;
+  for (const t of tabs.values()) if (t.view && !t.popup && t.partition !== wsPartition(t.ws)) destroyView(t);
+  const reopen = [];
+  for (const id of Object.keys(panels)) {
+    if (!/^https?:/.test(APPS[id] || '') || panels[id].partition === panelPartition(id)) continue;
+    if (id === activePanel) { activePanel = null; reopen.push(id); }
+    dropPanel(id);
+  }
+  refresh();
+  for (const id of reopen) togglePanel(id);
 }
 
 function normalize(input) {
@@ -529,7 +571,10 @@ function destroyView(tab) {
 }
 
 function createView(tab) {
-  const view = new WebContentsView({ webPreferences: { preload: PRELOAD_TAB, sandbox: true, contextIsolation: true, partition: tab.partition || 'persist:main', spellcheck: settings().spellcheck !== false } });
+  const part = tab.popup ? tab.partition : wsPartition(tab.ws);      // a popup stays in the session of the page that opened it
+  tab.partition = part;
+  prepSession(part);
+  const view = new WebContentsView({ webPreferences: { preload: PRELOAD_TAB, sandbox: true, contextIsolation: true, partition: part, spellcheck: settings().spellcheck !== false } });
   tab.view = view;
   win.contentView.addChildView(view);
   view.setBounds(contentRect);
@@ -659,10 +704,13 @@ function activate(id) {
   dlHide();
   const tab = tabs.get(id);
   if (!tab) return;
+  const prevWs = activeWs;
   activeWs = tab.ws;
   const grp = workspaces[tab.ws].groups.find((g) => g.id === tab.groupId);
   if (grp?.collapsed) grp.collapsed = false;
+  const wsChanged = activeWs !== prevWs;
   workspaces[tab.ws].activeTabId = id;
+  if (wsChanged && settings().appsFollowWorkspace) { resyncSessions(); return activate(id); }   // sidebar apps follow the workspace's logins
   refresh();
   const act = activeTab();
   if (act?.view && !overlayOpen && !ui.isFocused()) act.view.webContents.focus();
@@ -767,6 +815,7 @@ function moveToWs(id, to) {
   if (!t || t.ws === to) return;
   removeFromWs(t);
   t.ws = to;
+  if (t.view && t.partition !== wsPartition(to)) destroyView(t);      // another workspace may have other logins: it loads again there
   workspaces[to].tabIds.push(id);
   if (!workspaces[to].activeTabId) workspaces[to].activeTabId = id;
   const old = workspaces[activeWs];
@@ -808,16 +857,18 @@ function closeTabs(ids) {
 function togglePanel(appId) {
   if (!APPS[appId]) return;
   if (activePanel === appId) { activePanel = null; refresh(); return; }
+  const part = panelPartition(appId);
+  if (panels[appId] && panels[appId].partition !== part) dropPanel(appId);       // the logins it should use changed
   if (!panels[appId]) {
-    prepSession(`persist:app-${appId}`);
-    const view = new WebContentsView({ webPreferences: { preload: PRELOAD_TAB, sandbox: true, contextIsolation: true, partition: `persist:app-${appId}` } });
-    view.webContents.setWindowOpenHandler(makeOpenHandler(null, `persist:app-${appId}`));
+    prepSession(part);
+    const view = new WebContentsView({ webPreferences: { preload: PRELOAD_TAB, sandbox: true, contextIsolation: true, partition: part } });
+    view.webContents.setWindowOpenHandler(makeOpenHandler(null, part));
     view.webContents.on('context-menu', (_e, p) => pageMenu(view.webContents, p, null));
     view.webContents.on('enter-html-full-screen', () => { fsPanel = appId; enterHtmlFullScreen(); });
     view.webContents.on('leave-html-full-screen', () => { if (fsPanel === appId) fsPanel = null; leaveHtmlFullScreen(); });
     win.contentView.addChildView(view);
     view.webContents.loadURL(APPS[appId]).catch(() => {});
-    panels[appId] = { view, lastShown: Date.now() };
+    panels[appId] = { view, lastShown: Date.now(), partition: part };
   }
   activePanel = appId;
   win.contentView.addChildView(panels[appId].view); // raise to top
@@ -1263,7 +1314,7 @@ ipcMain.handle('settings:set', (e, patch) => {
     if (k === 'panelMode' && !['split', 'overlay'].includes(patch[k])) continue;
     if (k === 'unloadMinutes' && ![0, 1, 2, 5, 10, 15, 30].includes(+patch[k])) continue;
     if (k === 'aiModel' && !GEMINI_MODELS.includes(patch[k])) continue;
-    if (k === 'adaptiveBandwidth') patch[k] = !!patch[k];
+    if (k === 'adaptiveBandwidth' || k === 'shareWorkspaceLogins' || k === 'appsFollowWorkspace') patch[k] = !!patch[k];
     if (k === 'tabLayout' && !['horizontal', 'vertical'].includes(patch[k])) continue;
     if (k === 'terminalAgent' && !['pi', 'opencode', 'shell'].includes(patch[k])) continue;
     if (k === 'dnsMode' && !['off', 'automatic', 'secure'].includes(patch[k])) continue;
@@ -1273,6 +1324,7 @@ ipcMain.handle('settings:set', (e, patch) => {
   }
   settingsStore.save();
   if ('adaptiveBandwidth' in patch) scheduleNetTick();
+  if ('shareWorkspaceLogins' in patch || 'appsFollowWorkspace' in patch) resyncSessions();
   if ('dnsMode' in patch || 'dnsProvider' in patch || 'dnsCustom' in patch) applyDns();
   pushState();
   broadcastToPages('settings', d);

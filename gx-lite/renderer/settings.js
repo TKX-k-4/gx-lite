@@ -17,6 +17,8 @@
     if (document.activeElement !== $('#dnsCustom')) $('#dnsCustom').value = S.dnsCustom || '';
     $('#freeze').checked = !!S.freezeTabs;
     $('#adaptiveBw').checked = S.adaptiveBandwidth !== false;
+    $('#shareWs').checked = S.shareWorkspaceLogins !== false;
+    $('#appsFollow').checked = !!S.appsFollowWorkspace;
     $('#savepw').checked = S.savePasswords !== false;
     $('#fillpw').checked = S.autofillPasswords !== false;
     $('#fillprof').checked = S.autofillProfile !== false;
@@ -48,6 +50,8 @@
   $('#open-auth').onclick = () => window.gx.openPage('authenticator');
   $('#open-pw').onclick = () => window.gx.openPage('passwords');
   $('#open-hist').onclick = () => window.gx.openPage('history');
+  $('#shareWs').onchange = (e) => window.gx.setSettings({ shareWorkspaceLogins: e.target.checked });
+  $('#appsFollow').onchange = (e) => window.gx.setSettings({ appsFollowWorkspace: e.target.checked });
   $('#adaptiveBw').onchange = (e) => window.gx.setSettings({ adaptiveBandwidth: e.target.checked });
   $('#freeze').onchange = (e) => window.gx.setSettings({ freezeTabs: e.target.checked });
   $('#spell').onchange = (e) => window.gx.setSettings({ spellcheck: e.target.checked });

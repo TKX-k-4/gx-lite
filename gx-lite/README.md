@@ -66,6 +66,10 @@ Updates are skipped when running with `npm start`.
 ## Chromium plan
 `chromium-plan/` holds the plan and build scripts for the future "shave Chromium" browser. It is not part of the installer.
 
+## What's new in 0.3.3
+- **Logins and workspaces** (Settings): *Keep workspaces logged in with each other* (on by default: sign in once). Turn it off for separate logins per workspace, like profiles. *Keep sidebar apps logged in with the current workspace*: sidebar apps share the logins of the workspace you are in.
+- **Google compatibility:** the `sec-ch-ua` header and `navigator.userAgentData` no longer list "Electron" on Google's sites (the user agent text was already cleaned), for Google sign-in and AI Studio. If AI Studio still says "failed to list API keys", use the key button to create it in your normal browser.
+
 ## What's new in 0.3.2
 - **Update check fixed:** the installed app now finds the GitHub repository (`TKX-k-4/gx-lite`) instead of saying "No GitHub repository is set in package.json (build.publish)".
 
