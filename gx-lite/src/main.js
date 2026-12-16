@@ -112,7 +112,7 @@ const APPS = {
 // 0.3.0: sidebar apps float over the page by default (like Opera GX). terminalAgent: 'pi' | 'opencode' | 'shell'.
 // dnsMode: 'off' (system DNS) | 'automatic' (secure DNS first, system DNS as a fallback) | 'secure' (secure DNS only)
 const DEFAULT_SETTINGS = {
-  accent: '#3b82f6', wallpaper: 'default', wallpaperImage: '', adBlock: true, panelMode: 'overlay', terminalAgent: 'opencode', tabLayout: 'horizontal', vtabsCompact: false, adaptiveBandwidth: true, shareWorkspaceLogins: true, appsFollowWorkspace: false, dnsMode: 'off', dnsProvider: 'cloudflare', dnsCustom: '', searchSuggest: true, aiModel: 'gemini-3.8-flash', unloadMinutes: 5, lowMemory: false, terminalOpencode: true, freezeTabs: false, spellcheck: true, savePasswords: true, autofillPasswords: true, autofillProfile: true, saveHistory: true,
+  accent: '#3b82f6', wallpaper: 'default', wallpaperImage: '', adBlock: true, panelMode: 'overlay', terminalAgent: 'opencode', tabLayout: 'horizontal', vtabsCompact: false, adaptiveBandwidth: true, googleCompat: true, shareWorkspaceLogins: true, appsFollowWorkspace: false, dnsMode: 'off', dnsProvider: 'cloudflare', dnsCustom: '', searchSuggest: true, aiModel: 'gemini-3.8-flash', unloadMinutes: 5, lowMemory: false, terminalOpencode: true, freezeTabs: false, spellcheck: true, savePasswords: true, autofillPasswords: true, autofillProfile: true, saveHistory: true,
   showClock: true, showSpeedDial: true, showBookmarksBar: true,
   sidebarApps: { discord: true, youtube: true, wikipedia: true, claude: true, perplexity: true, github: true, spotify: true, zai: true, gmail: true }
 };
@@ -268,13 +268,24 @@ function normalize(input) {
   if (!s) return NEWTAB_URL;
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s) || /^(about|data|view-source):/i.test(s)) return s;
   if (/^(localhost|(\d{1,3}\.){3}\d{1,3})(:\d+)?([/?#].*)?$/i.test(s)) return 'http://' + s;
+  if (/^(\/|~\/|[A-Za-z]:[\\/])/.test(s)) {            // a file path: open the file if it exists (like Chrome)
+    try { const p = s.startsWith('~/') ? path.join(app.getPath('home'), s.slice(2)) : s; if (fs.existsSync(p)) return require('url').pathToFileURL(p).href; } catch {}
+    return 'https://www.google.com/search?q=' + encodeURIComponent(s);       // a path that does not exist is not a web address either
+  }
   if (!/\s/.test(s) && /^[^\s/]+\.[a-z]{2,}(:\d+)?([/?#].*)?$/i.test(s)) return 'https://' + s;
   return 'https://www.google.com/search?q=' + encodeURIComponent(s);
 }
 
 // ---------- sidebar app logos (fetched once, cached on disk) ----------
 const APP_DOMAINS = { discord: 'discord.com', youtube: 'youtube.com', wikipedia: 'wikipedia.org', claude: 'claude.ai', perplexity: 'perplexity.ai', github: 'github.com', spotify: 'open.spotify.com', zai: 'chat.z.ai', gmail: 'mail.google.com' };
+const faviconFailed = new Map();       // domain -> time of the last failure: not retried for an hour (the retry loop ran every minute)
 async function fetchFavicon(domain) {
+  if (Date.now() - (faviconFailed.get(domain) || 0) < 3600e3) return null;
+  const d = await fetchFaviconNow(domain);
+  if (!d) faviconFailed.set(domain, Date.now());
+  return d;
+}
+async function fetchFaviconNow(domain) {
   try {
     const r = await net.fetch(`https://www.google.com/s2/favicons?domain=${domain}&sz=64`);
     if (!r.ok) return null;
@@ -311,7 +322,12 @@ function pushState() {
   scheduleSessionSave();
   if (pushQueued || !ui || ui.isDestroyed()) return;
   pushQueued = true;
-  setTimeout(() => { pushQueued = false; if (ui && !ui.isDestroyed()) ui.send('state', buildState()); aiPushPage(); }, 33);   // at most ~30 per second while pages load
+  setTimeout(() => {
+    pushQueued = false;
+    if (ui && !ui.isDestroyed()) ui.send('state', buildState());
+    aiPushPage();
+    try { const a = activeTab(), title = a && a.title && a.url !== NEWTAB_URL ? `${a.title} - GX Lite` : 'GX Lite'; if (win && !win.isDestroyed() && win.getTitle() !== title) win.setTitle(title); } catch {}
+  }, 33);   // at most ~30 per second while pages load
 }
 function displayUrl(u) {
   if (u === NEWTAB_URL) return '';
@@ -442,8 +458,11 @@ function syncViews() {
 function restack() {
   try {
     const p = panels[activePanel];
-    if (p && !p.view.webContents.isDestroyed()) win.contentView.addChildView(p.view);
-    if (resizerView && activePanel) win.contentView.addChildView(resizerView);
+    const want = [p && !p.view.webContents.isDestroyed() ? p.view : null, activePanel ? resizerView : null].filter(Boolean);
+    if (!want.length) return;
+    const kids = win.contentView.children, tail = kids.slice(kids.length - want.length);
+    if (want.every((v, i) => tail[i] === v)) return;          // already on top, in order: moving views around makes Chromium rebuild its layers
+    want.forEach((v) => win.contentView.addChildView(v));
   } catch {}
 }
 function refresh() { pinFirst(workspaces[activeWs]); syncViews(); applyLayout(); pushState(); scheduleNetTick(); }
@@ -472,7 +491,10 @@ async function netApply(wc, key) {
     if (!netWatched.has(wc)) { netWatched.add(wc); d.on('detach', () => netApplied.delete(wc)); }
     await d.sendCommand('Network.enable');
     await d.sendCommand('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: NET_KB[key] < 0 ? -1 : NET_KB[key] * 1024, uploadThroughput: -1 });
-    if (key === 'full') { await d.sendCommand('Network.disable'); netApplied.delete(wc); }   // stop the event stream when nothing is limited
+    if (key === 'full') {
+      await d.sendCommand('Network.disable'); netApplied.delete(wc);        // stop the event stream when nothing is limited
+      if (!wcTabs.get(wc.id)?.frozen) d.detach();                           // and leave no debugger attached to the page
+    }
     else netApplied.set(wc, key);
   } catch { /* page closed or another debugger client: leave it unlimited */ }
 }
@@ -484,10 +506,14 @@ function netTick() {
   const downloading = dlSummary().active > 0;
   const act = activeTab(), p = panels[activePanel];
   const front = new Set([act?.view?.webContents, p?.view.webContents].filter(Boolean));
-  const targets = [...[...tabs.values()].map((t) => t.view?.webContents), ...Object.values(panels).map((q) => q.view.webContents)];
+  const targets = [...[...tabs.values()].filter((t) => !t.frozen).map((t) => t.view?.webContents), ...Object.values(panels).map((q) => q.view.webContents)];
   for (const wc of targets) {
     if (!wc || wc.isDestroyed()) continue;
     let key = 'full';
+    // Google's own sites (sign-in, AI Studio, Cloud, Gmail) are never limited and never get a debugger attached: their abuse checks
+    // ("The request is suspicious") are sensitive to anything unusual about the page or its network.
+    let host = ''; try { host = new URL(wc.getURL()).hostname; } catch {}
+    if (GOOGLE_OWNED.test(host)) { netApply(wc, 'full'); continue; }
     if (on && !downloading && !wc.isCurrentlyAudible()) key = netLevel === 'idle' ? (front.has(wc) ? 'idleFront' : 'idleBack') : (front.has(wc) ? 'full' : 'bg');
     netApply(wc, key);
   }
@@ -721,8 +747,8 @@ function cleanupGroups(ws) {
 }
 // pinned tabs always sit at the start of the strip (Chrome behaviour)
 function pinFirst(ws) {
-  if (!ws.tabIds.some((id) => tabs.get(id).pinned)) return;
-  ws.tabIds = [...ws.tabIds.filter((id) => tabs.get(id).pinned), ...ws.tabIds.filter((id) => !tabs.get(id).pinned)];
+  if (!ws.tabIds.some((id) => tabs.get(id)?.pinned)) return;
+  ws.tabIds = [...ws.tabIds.filter((id) => tabs.get(id)?.pinned), ...ws.tabIds.filter((id) => !tabs.get(id)?.pinned)];
 }
 function setPinned(t, on) {
   if (!t || !!t.pinned === !!on) return;
@@ -784,6 +810,7 @@ function closeGroup(wsIdx, gid) {
 
 function groupTab(id, gid) {
   const t = tabs.get(id), ws = workspaces[t.ws];
+  t.pinned = false;                                    // pinned tabs cannot be in a group
   if (gid == null) {
     gid = nextGroupId++;
     ws.groups.push({ id: gid, sid: crypto.randomUUID(), name: `Group ${gid}`, color: GROUP_COLORS[(gid - 1) % GROUP_COLORS.length] });
@@ -807,6 +834,7 @@ function moveTab(id, beforeId, gid) {
   if (idx < 0) idx = ws.tabIds.length;
   ws.tabIds.splice(idx, 0, id);
   t.groupId = gid != null && ws.groups.some((g) => g.id === gid) ? gid : null;
+  if (t.groupId != null) t.pinned = false;             // dropped into a group: no longer pinned
   normalizeOrder(ws); refresh();
 }
 function ungroupTab(id) { const t = tabs.get(id); t.groupId = null; normalizeOrder(workspaces[t.ws]); refresh(); }
@@ -887,7 +915,7 @@ function sweep() {
     const wc = t.view.webContents;
     if (wc.isDestroyed()) { t.view = null; continue; }
     if (isPinned(t)) continue;                       // "Keep this tab loaded": never frozen or unloaded
-    if (settings().freezeTabs && !t.frozen && now - t.lastShown > 30000 && !wc.isCurrentlyAudible()) freezeTab(t);
+    if (settings().freezeTabs && !t.frozen && now - t.lastShown > 30000 && !wc.isCurrentlyAudible() && !GOOGLE_OWNED.test(hostOf(t.url))) freezeTab(t);   // never on Google's own sites
     if (lim && now - t.lastShown > lim && !wc.isCurrentlyAudible()) { console.log(`[memory] unloaded idle tab: ${hostOf(t.url)}`); destroyView(t); }
   }
   for (const [id, p] of Object.entries(panels)) {
@@ -1034,6 +1062,8 @@ function buildMenu() {
       { type: 'separator' },
       { label: 'Find in Page', accelerator: 'CmdOrCtrl+F', click: toUI('find') },
       { label: 'Search Tabs', accelerator: 'CmdOrCtrl+Shift+A', click: toUI('tabsearch') },
+      ...(isMac ? [] : [{ label: 'Focus Address Bar (Alt+D)', accelerator: 'Alt+D', visible: false, click: () => { ui.focus(); ui.send('cmd', 'focus-address'); } }]),
+      { label: 'Focus Address Bar (F6)', accelerator: 'F6', visible: false, click: () => { ui.focus(); ui.send('cmd', 'focus-address'); } },
       { label: 'Focus Address Bar', accelerator: 'CmdOrCtrl+L', click: toUI('focus-address') },
       { label: 'Downloads', accelerator: isMac ? 'Cmd+Shift+J' : 'Ctrl+J', click: toUI('downloads') },
       { label: 'AI Assistant', accelerator: 'CmdOrCtrl+Shift+Y', click: () => aiToggle() },
@@ -1047,10 +1077,15 @@ function buildMenu() {
       { type: 'separator' },
       { label: 'Reload', accelerator: 'CmdOrCtrl+R', click: () => navigate(wcOf(), 'reload') },
       { label: 'Reload (F5)', accelerator: 'F5', visible: false, click: () => navigate(wcOf(), 'reload') },
+      { label: 'Hard Reload (ignore cache)', accelerator: 'CmdOrCtrl+Shift+R', click: () => wcOf()?.reloadIgnoringCache() },
+      { label: 'Hard Reload (Ctrl+F5)', accelerator: 'Ctrl+F5', visible: false, click: () => wcOf()?.reloadIgnoringCache() },
       { label: 'Back', accelerator: isMac ? 'Cmd+[' : 'Alt+Left', click: () => navigate(focusedPageWc(), 'back') },
       { label: 'Forward', accelerator: isMac ? 'Cmd+]' : 'Alt+Right', click: () => navigate(focusedPageWc(), 'forward') },
       { type: 'separator' },
       { label: 'Zoom In', accelerator: 'CmdOrCtrl+=', click: () => zoom(0.5) },
+      { label: 'Zoom In (+)', accelerator: 'CmdOrCtrl+Plus', visible: false, click: () => zoom(0.5) },
+      { label: 'Zoom In (numpad)', accelerator: 'CmdOrCtrl+numadd', visible: false, click: () => zoom(0.5) },
+      { label: 'Zoom Out (numpad)', accelerator: 'CmdOrCtrl+numsub', visible: false, click: () => zoom(-0.5) },
       { label: 'Zoom Out', accelerator: 'CmdOrCtrl+-', click: () => zoom(-0.5) },
       { label: 'Actual Size', accelerator: 'CmdOrCtrl+0', click: () => zoom(0) },
       { role: 'togglefullscreen' },
@@ -1095,8 +1130,8 @@ function saveSession(sync) {
     v: 1, activeWs, nextGroupId, panelWidth, maximized: lastMaximized, bounds: lastBounds,
     workspaces: workspaces.map((w) => ({
       name: w.name, groups: w.groups,
-      activeIndex: w.tabIds.filter((id) => !tabs.get(id).popup).indexOf(w.activeTabId),
-      tabs: w.tabIds.filter((id) => !tabs.get(id).popup).map((id) => {      // sign-in popups are not worth remembering
+      activeIndex: w.tabIds.filter((id) => tabs.has(id) && !tabs.get(id).popup).indexOf(w.activeTabId),
+      tabs: w.tabIds.filter((id) => tabs.has(id) && !tabs.get(id).popup).map((id) => {      // sign-in popups are not worth remembering
         const t = tabs.get(id);
         const fav = t.favicon && !(t.favicon.startsWith('data:') && t.favicon.length > 2000) ? t.favicon : null;
         return { url: t.url, title: t.title, favicon: fav, groupId: t.groupId, keep: t.keepLoaded ? 1 : 0, pin: t.pinned ? 1 : 0 };
@@ -1226,12 +1261,14 @@ ipcMain.on('group:rename', (_e, id, name) => {
 
 ipcMain.on('nav', (e, dir) => navigate(e.sender === ui ? activeTab()?.view?.webContents : e.sender, dir));
 
-ipcMain.on('go', (_e, text, mode) => {
+ipcMain.on('go', (_e, text, mode, opts) => {
   omniHide();
   if (mode === 'gemini') { openGemini(String(text || '')); return; }
-  const url = normalize(text);
+  let input = String(text || '').trim();
+  if (opts && opts.dotCom && /^[a-z0-9-]+$/i.test(input)) input = `www.${input}.com`;       // Ctrl+Enter: "youtube" -> www.youtube.com
+  const url = normalize(input);
   const t = activeTab();
-  if (!t) { newTab(url); return; }
+  if (!t || (opts && opts.newTab)) { newTab(url); return; }                                  // Alt+Enter: open in a new tab
   t.url = url;
   if (t.view) { t.view.webContents.loadURL(url).catch(() => {}); t.view.webContents.focus(); }
 });
@@ -1244,6 +1281,16 @@ ipcMain.on('find', (_e, { text, forward, findNext }) => {
 });
 ipcMain.on('find:stop', () => { const wc = activeTab()?.view?.webContents; if (wc) { wc.stopFindInPage('clearSelection'); wc.focus(); } });
 
+// tabs that show the same address as an earlier tab (pinned tabs and the new-tab page are left alone)
+function dupTabs(ws) {
+  const seen = new Set(), out = [];
+  for (const id of ws.tabIds) {
+    const t = tabs.get(id);
+    if (!t || t.pinned || t.url === NEWTAB_URL || !/^https?:/.test(t.url)) { if (t?.pinned && /^https?:/.test(t.url)) seen.add(t.url); continue; }
+    if (seen.has(t.url)) out.push(id); else seen.add(t.url);
+  }
+  return out;
+}
 ipcMain.on('tab:menu', (_e, id) => {
   const t = tabs.get(id);
   if (!t) return;
@@ -1254,10 +1301,13 @@ ipcMain.on('tab:menu', (_e, id) => {
     { label: 'New tab', click: () => newTab(NEWTAB_URL, { openerId: id }) },
     { label: 'Reload', click: () => (t.view ? t.view.webContents.reload() : activate(id)) },
     { label: 'Duplicate', click: () => newTab(t.url, { openerId: id }) },
+    { label: 'Copy address', enabled: !!t.url && t.url !== NEWTAB_URL, click: () => clipboard.writeText(t.url) },
+    { label: 'Open in default browser', enabled: /^https?:/.test(t.url), click: () => shell.openExternal(t.url) },
     { type: 'separator' },
     { label: 'Keep this tab loaded', type: 'checkbox', checked: !!t.keepLoaded, click: () => setKeepLoaded(t, !t.keepLoaded) },
     ...(t.view && !t.view.webContents.isDestroyed() ? [{ label: t.view.webContents.isAudioMuted() ? 'Unmute tab' : 'Mute tab', click: () => { const wc = t.view && t.view.webContents; if (wc && !wc.isDestroyed()) { wc.setAudioMuted(!wc.isAudioMuted()); pushState(); } } }] : []),
     { type: 'separator' },
+    ...(t.view && t !== activeTab() && !isPinned(t) ? [{ label: 'Unload tab (free memory)', click: () => { destroyView(t); refresh(); } }] : []),
     { label: 'Add to new group', click: () => { const gid = groupTab(id, null); setTimeout(() => { ui.focus(); ui.send('cmd', 'rename-group', gid); }, 60); } }
   ];
   const others = ws.groups.filter((g) => g.id !== t.groupId);
@@ -1265,8 +1315,9 @@ ipcMain.on('tab:menu', (_e, id) => {
   if (t.groupId != null) tpl.push({ label: 'Remove from group', click: () => ungroupTab(id) });
   tpl.push({ label: 'Move to workspace', submenu: workspaces.map((w, i) => ({ label: w.name, enabled: i !== t.ws, click: () => moveToWs(id, i) })) },
     { type: 'separator' }, { label: 'Close tab', click: () => closeTab(id) },
-    { label: 'Close other tabs', enabled: ws.tabIds.length > 1, click: () => { ws.activeTabId = id; closeTabs(ws.tabIds.filter((x) => x !== id)); } },
-    { label: 'Close tabs to the right', enabled: ws.tabIds.indexOf(id) < ws.tabIds.length - 1, click: () => { const right = ws.tabIds.slice(ws.tabIds.indexOf(id) + 1); if (right.includes(ws.activeTabId)) ws.activeTabId = id; closeTabs(right); } });
+    { label: 'Close other tabs', enabled: ws.tabIds.some((x) => x !== id && !tabs.get(x).pinned), click: () => { ws.activeTabId = id; closeTabs(ws.tabIds.filter((x) => x !== id && !tabs.get(x).pinned)); } },   // pinned tabs stay
+    { label: 'Close tabs to the right', enabled: ws.tabIds.indexOf(id) < ws.tabIds.length - 1, click: () => { const right = ws.tabIds.slice(ws.tabIds.indexOf(id) + 1).filter((x) => !tabs.get(x).pinned); if (right.includes(ws.activeTabId)) ws.activeTabId = id; closeTabs(right); } },
+    { label: 'Close duplicate tabs', enabled: dupTabs(ws).length > 0, click: () => { const d = dupTabs(ws); if (d.includes(ws.activeTabId)) { const keep = ws.tabIds.find((x) => tabs.get(x).url === tabs.get(ws.activeTabId).url && !d.includes(x)); if (keep != null) ws.activeTabId = keep; } closeTabs(d); } });
   Menu.buildFromTemplate(tpl).popup({ window: win });
 });
 ipcMain.on('group:menu', (_e, gid) => {
@@ -1316,7 +1367,7 @@ ipcMain.handle('settings:set', (e, patch) => {
     if (k === 'panelMode' && !['split', 'overlay'].includes(patch[k])) continue;
     if (k === 'unloadMinutes' && ![0, 1, 2, 5, 10, 15, 30].includes(+patch[k])) continue;
     if (k === 'aiModel' && !GEMINI_MODELS.includes(patch[k])) continue;
-    if (k === 'adaptiveBandwidth' || k === 'shareWorkspaceLogins' || k === 'appsFollowWorkspace') patch[k] = !!patch[k];
+    if (k === 'adaptiveBandwidth' || k === 'googleCompat' || k === 'shareWorkspaceLogins' || k === 'appsFollowWorkspace') patch[k] = !!patch[k];
     if (k === 'tabLayout' && !['horizontal', 'vertical'].includes(patch[k])) continue;
     if (k === 'terminalAgent' && !['pi', 'opencode', 'shell'].includes(patch[k])) continue;
     if (k === 'dnsMode' && !['off', 'automatic', 'secure'].includes(patch[k])) continue;
@@ -1578,7 +1629,7 @@ function aiPlace() {
 // keep it above the page views (new tab views are added on top of everything)
 function aiRaise() {
   if (!aiView) return;
-  if (aiOpen) win.contentView.addChildView(aiView);
+  if (aiOpen) { const k = win.contentView.children; if (k[k.length - 1] !== aiView) win.contentView.addChildView(aiView); }
   aiView.setVisible(aiOpen && !overlayOpen && !fsTab);
 }
 function aiShow() {
@@ -1728,6 +1779,7 @@ ipcMain.on('ai:retry', (e) => {
 });
 ipcMain.on('ai:close', (e) => { if (fromAi(e)) aiHide(); });
 ipcMain.on('ai:settings', (e) => { if (fromAi(e)) { aiHide(); openSettings('ai'); } });
+ipcMain.on('gx:google-compat', (e) => { e.returnValue = settings().googleCompat !== false; });
 ipcMain.on('ai:get-key', (e) => { if (isInternal(e) || fromAi(e)) shell.openExternal('https://aistudio.google.com/apikey'); });
 ipcMain.on('ai:gemini-site', (e) => { if (fromAi(e)) { aiHide(); summarizeViaGemini(); } });
 ipcMain.handle('ai:status', (e) => (isInternal(e) ? { hasKey: !!getApiKey(), canStore: safeStorage.isEncryptionAvailable() } : null));

@@ -419,7 +419,7 @@
       e.preventDefault();
       if (!mode) { if (addr.value === (cur()?.display ?? '')) addr.value = ''; setMode('gemini'); }
     } else if (e.key === 'Enter') {
-      gx.go(addr.value, mode); setMode(null); addr.blur();
+      gx.go(addr.value, mode, { newTab: e.altKey || (gx.platform === 'darwin' && e.metaKey), dotCom: e.ctrlKey }); setMode(null); addr.blur();       // Alt+Enter: new tab, Ctrl+Enter: add www. and .com
     } else if (e.key === 'Escape') {
       gx.omniClose();
       if (mode) setMode(null); else { addr.value = cur()?.display ?? ''; addr.blur(); }

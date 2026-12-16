@@ -70,6 +70,10 @@
     <div class="row"><div><div>Clear browsing data</div><div class="sub">Signs you out of sites and removes cookies, storage and cache for tabs.</div></div><button class="btn" id="clear">Clear data</button></div>
     <div class="msg" id="msg" style="padding:0 0 12px"></div>
   </section>
+  <section id="google">
+    <h2>Google sites</h2>
+    <div class="row"><div><div>Google compatibility</div><div class="sub">Google's sign-in and AI Studio check that the browser looks like Chrome, and answer "The request is suspicious" when it does not. This makes Google's own sites see the usual Chrome details (the <code>window.chrome</code> object, no "Electron" brand). Google's sites are never slowed, frozen or ad-blocked either way. If AI Studio still refuses to create a project, right-click its tab &gt; <b>Open in default browser</b>, create the project or key there, and paste the key into GX Lite.</div></div><input type="checkbox" class="tg" id="googleCompat"></div>
+  </section>
   <section id="logins">
     <h2>Logins and workspaces</h2>
     <div class="row"><div><div>Keep workspaces logged in with each other</div><div class="sub"><b>On:</b> sign in once and you are signed in in every workspace. <b>Off:</b> every workspace keeps its own logins, like separate profiles (workspace 1 keeps your current logins; the others start signed out). Pages open in a workspace whose logins changed reload. Extensions only run in the main logins, so not in the other workspaces.</div></div><input type="checkbox" class="tg" id="shareWs"></div>

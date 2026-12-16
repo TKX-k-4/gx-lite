@@ -11,9 +11,17 @@ if (process.platform === 'darwin') {
 
 // Google's sign-in and AI Studio look at navigator.userAgentData: if it lists an "Electron" brand, take it out and show the usual
 // "Google Chrome" entry (the user agent text and the sec-ch-ua header are cleaned in the main process). Only on Google's own sites.
-if (/(^|\.)(google\.[a-z.]{2,6}|googleapis\.com|gstatic\.com|google\.dev)$/i.test(location.hostname)) {
+if (/(^|\.)(google\.[a-z.]{2,6}|googleapis\.com|gstatic\.com|google\.dev)$/i.test(location.hostname) && (() => { try { return ipcRenderer.sendSync('gx:google-compat') !== false; } catch { return true; } })()) {
   try {
     contextBridge.executeInMainWorld({ func: () => {
+      // Real Chrome always has window.chrome (loadTimes, csi, app); Electron pages do not, which Google's abuse checks notice.
+      // Only the missing pieces are added, and only on Google's own sites.
+      try {
+        const c = window.chrome || (window.chrome = {});
+        if (!c.app) c.app = { isInstalled: false, InstallState: { DISABLED: 'disabled', INSTALLED: 'installed', NOT_INSTALLED: 'not_installed' }, RunningState: { CANNOT_RUN: 'cannot_run', READY_TO_RUN: 'ready_to_run', RUNNING: 'running' }, getDetails() { return null; }, getIsInstalled() { return false; }, runningState() { return 'cannot_run'; } };
+        if (!c.csi) c.csi = function csi() { const t = performance.timing; return { onloadT: t.domContentLoadedEventEnd, startE: t.navigationStart, pageT: Date.now() - t.navigationStart, tran: 15 }; };
+        if (!c.loadTimes) c.loadTimes = function loadTimes() { const t = performance.timing, s = t.navigationStart / 1000; return { requestTime: s, startLoadTime: s, commitLoadTime: t.responseStart / 1000, finishDocumentLoadTime: t.domContentLoadedEventEnd / 1000, finishLoadTime: t.loadEventEnd / 1000, firstPaintTime: s, firstPaintAfterLoadTime: 0, navigationType: 'Other', wasFetchedViaSpdy: true, wasNpnNegotiated: true, npnNegotiatedProtocol: 'h2', wasAlternateProtocolAvailable: false, connectionInfo: 'h2' }; };
+      } catch { /* leave the page alone */ }
       const ud = navigator.userAgentData;
       if (!ud || !ud.brands.some((b) => /electron/i.test(b.brand))) return;
       const fix = (list) => {

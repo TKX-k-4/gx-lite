@@ -66,6 +66,23 @@ Updates are skipped when running with `npm start`.
 ## Chromium plan
 `chromium-plan/` holds the plan and build scripts for the future "shave Chromium" browser. It is not part of the installer.
 
+## What's new in 0.3.7
+- **Google sites left alone:** pages on Google's own sites (sign-in, AI Studio, Cloud, Gmail) are never slowed by adaptive bandwidth, never frozen, never get a debugger attached, and are not ad-blocked. Settings > Google sites > *Google compatibility* also gives them the `window.chrome` object real Chrome has (Electron pages lack it) and hides the "Electron" client-hint brand. This is aimed at AI Studio's "The request is suspicious"; Google decides that on its own servers, so if it persists use **Open in default browser** (tab menu) to create the project or key there.
+- Tab menu: **Open in default browser**.
+
+## What's new in 0.3.6
+**Quality of life**
+- Address bar: **Alt+Enter** (Cmd+Enter on Mac) opens in a new tab, **Ctrl+Enter** adds `www.` and `.com`; typing a file path (`/Users/me/page.html`, `C:\\docs\\a.html`, `~/a.html`) opens the file.
+- Shortcuts: Ctrl/Cmd+Shift+R and Ctrl+F5 (hard reload), Alt+D and F6 (address bar, not on Mac), Ctrl/Cmd++ on the keyboard and numpad.
+- Tab menu: **Copy address**, **Close duplicate tabs**, **Unload tab (free memory)**; *Close other tabs* and *Close tabs to the right* now leave pinned tabs alone, like Chrome.
+- The window title shows the page title (taskbar, Alt-Tab, Mission Control).
+**Bug fixes**
+- A pinned tab put into a group broke the group's order and display: grouping now unpins it.
+- A Windows path that does not exist (`C:\\nope\\x.html`) became a nonsense `https://C:\\...` address; it is now a search.
+- Sites whose icon cannot be fetched were retried every minute (sending their names to the icon service each time); failures are now retried hourly.
+- The sidebar app is only moved to the top of the window when its order is actually wrong. Doing it on every refresh made Chromium rebuild its layers (lag) and could take focus away from the terminal.
+- Tabs missing from the tab list can no longer crash pin ordering or session saving; frozen tabs are skipped by adaptive bandwidth; removed a dead `panel:width` message.
+
 ## What's new in 0.3.4
 - **Pinned tabs:** right-click a tab > Pin tab (first item), or Ctrl/Cmd+Alt+P. Pinned tabs go to the very left and show only their icon (a letter if the site has none), with a small gap after them. In the vertical column they form an icon grid at the top. They are remembered after a restart.
 
