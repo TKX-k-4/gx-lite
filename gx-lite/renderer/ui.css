@@ -52,8 +52,11 @@ svg{width:16px;height:16px;display:block}
 .tab.dragging::after{left:0;right:0;height:3px}
 
 /* pinned tabs, speaker icon */
-.tab.pinned{flex:0 0 38px;min-width:38px;padding:0;justify-content:center}
+.tab.pinned{flex:0 0 36px;min-width:36px;width:36px;padding:0;justify-content:center;position:relative}
 .tab.pinned .tab-title,.tab.pinned .tab-close{display:none}
+.tab.pinned .fav{width:16px;height:16px}
+.tab.pinned .fav.ph{display:grid;place-items:center;font-size:10px;font-weight:700;color:var(--fg);background:var(--line);border-radius:50%}
+.tab.pinned + .tab:not(.pinned),.tab.pinned + .group-chip{margin-left:6px}   /* a small gap after the pinned icons */
 .tab-audio{width:18px;height:18px;border-radius:5px;display:grid;place-items:center;flex:none;color:var(--accent)}
 .tab-audio svg{width:13px;height:13px}
 .tab-audio:hover{background:rgba(255,255,255,.12)}
@@ -69,11 +72,13 @@ svg{width:16px;height:16px;display:block}
 #vt-compact.on{color:var(--accent);background:rgba(255,255,255,.06)}
 #vt-list{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
 body.vtabs #tabs{flex-direction:column;align-items:stretch;height:auto;overflow:visible;padding:0;gap:2px;min-height:100%}
-body.vtabs .tab{flex:none;min-width:0;height:32px;border-radius:8px}
-body.vtabs .tab.pinned{flex:none;min-width:0;width:auto;padding:0 6px 0 10px;justify-content:flex-start}
-body.vtabs .tab.pinned .tab-title{display:block}
-body.vtabs .tab.pinned .tab-close{display:none}
-body.vtabs .tab.pinned .tab-audio{position:static;width:18px;height:18px;background:none}
+body.vtabs .tab{min-width:0;height:32px;border-radius:8px}
+/* vertical: pinned tabs are a wrapped grid of icons at the top, the other tabs and group labels take whole rows below */
+body.vtabs #tabs{flex-direction:row;flex-wrap:wrap;align-content:flex-start}
+body.vtabs .tab:not(.pinned),body.vtabs .group-chip{flex:0 0 100%}
+body.vtabs .tab.pinned{flex:0 0 36px;width:36px;height:36px;margin:0 2px 2px 0}
+body.vtabs .tab.pinned + .tab:not(.pinned),body.vtabs .tab.pinned + .group-chip{margin-left:0;margin-top:6px}
+body.vtabs .tab.pinned.active::before{left:50%;right:auto;top:auto;bottom:2px;width:14px;height:3px;transform:translateX(-50%)}
 body.vtabs .tab.active::before{left:0;right:auto;top:7px;bottom:7px;width:3px;height:auto;border-radius:2px}
 body.vtabs .tab::after{left:auto;right:0;top:7px;bottom:7px;width:3px;height:auto}
 body.vtabs .tab.dragging::after{left:auto;right:0;width:3px;height:auto}

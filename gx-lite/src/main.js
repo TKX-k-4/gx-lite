@@ -1011,6 +1011,7 @@ function buildMenu() {
       { label: 'New Tab', accelerator: 'CmdOrCtrl+T', click: () => newTab() },
       { label: 'Close Tab', accelerator: 'CmdOrCtrl+W', click: () => { const t = activeTab(); if (t) closeTab(t.id); } },
       { label: 'Reopen Closed Tab', accelerator: 'CmdOrCtrl+Shift+T', click: reopenClosed },
+      { label: 'Pin / Unpin Tab', accelerator: 'CmdOrCtrl+Alt+P', click: () => { const t = activeTab(); if (t) setPinned(t, !t.pinned); } },
       { type: 'separator' },
       { label: 'Save Page As…', accelerator: 'CmdOrCtrl+S', click: () => savePageAs() },
       { label: 'Print…', accelerator: 'CmdOrCtrl+P', click: () => { const t = activeTab(); if (t?.view && !t.view.webContents.isDestroyed()) t.view.webContents.print(); } },
@@ -1248,11 +1249,12 @@ ipcMain.on('tab:menu', (_e, id) => {
   if (!t) return;
   const ws = workspaces[t.ws];
   const tpl = [
+    { label: t.pinned ? 'Unpin tab' : 'Pin tab', click: () => setPinned(t, !t.pinned) },
+    { type: 'separator' },
     { label: 'New tab', click: () => newTab(NEWTAB_URL, { openerId: id }) },
     { label: 'Reload', click: () => (t.view ? t.view.webContents.reload() : activate(id)) },
     { label: 'Duplicate', click: () => newTab(t.url, { openerId: id }) },
     { type: 'separator' },
-    { label: t.pinned ? 'Unpin tab' : 'Pin tab', click: () => setPinned(t, !t.pinned) },
     { label: 'Keep this tab loaded', type: 'checkbox', checked: !!t.keepLoaded, click: () => setKeepLoaded(t, !t.keepLoaded) },
     ...(t.view && !t.view.webContents.isDestroyed() ? [{ label: t.view.webContents.isAudioMuted() ? 'Unmute tab' : 'Mute tab', click: () => { const wc = t.view && t.view.webContents; if (wc && !wc.isDestroyed()) { wc.setAudioMuted(!wc.isAudioMuted()); pushState(); } } }] : []),
     { type: 'separator' },

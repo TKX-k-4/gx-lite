@@ -66,6 +66,9 @@ Updates are skipped when running with `npm start`.
 ## Chromium plan
 `chromium-plan/` holds the plan and build scripts for the future "shave Chromium" browser. It is not part of the installer.
 
+## What's new in 0.3.4
+- **Pinned tabs:** right-click a tab > Pin tab (first item), or Ctrl/Cmd+Alt+P. Pinned tabs go to the very left and show only their icon (a letter if the site has none), with a small gap after them. In the vertical column they form an icon grid at the top. They are remembered after a restart.
+
 ## What's new in 0.3.3
 - **Logins and workspaces** (Settings): *Keep workspaces logged in with each other* (on by default: sign in once). Turn it off for separate logins per workspace, like profiles. *Keep sidebar apps logged in with the current workspace*: sidebar apps share the logins of the workspace you are in.
 - **Google compatibility:** the `sec-ch-ua` header and `navigator.userAgentData` no longer list "Electron" on Google's sites (the user agent text was already cleaned), for Google sign-in and AI Studio. If AI Studio still says "failed to list API keys", use the key button to create it in your normal browser.

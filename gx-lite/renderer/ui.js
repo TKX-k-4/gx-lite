@@ -202,7 +202,10 @@
         if (g) { const n = w.tabs.filter((x) => x.groupId === g.id).length; html += `<div class="group-chip${g.collapsed ? ' collapsed' : ''}" data-g="${g.id}" style="--gc:${esc(g.color)};--gt:${textOn(g.color)}" title="Click to ${g.collapsed ? 'expand' : 'collapse'}, double-click to rename">${esc(g.name)}${g.collapsed ? `<span class="gc-n">${n}</span>` : ''}</div>`; }
       }
       if (g?.collapsed && t.id !== w.activeTabId) continue;
-      const fav = t.loading ? '<span class="fav spin"></span>' : t.favicon ? `<img class="fav" src="${esc(t.favicon)}" alt="">` : '<span class="fav ph"></span>';
+      // pinned tabs show only the icon: a site without one gets its first letter instead of a blank dot
+      let letter = '';
+      if (t.pinned && !t.favicon) { try { letter = esc((new URL(t.url).hostname.replace(/^www\./, '')[0] || t.title[0] || '').toUpperCase()); } catch { letter = esc((t.title[0] || '').toUpperCase()); } }
+      const fav = t.loading ? '<span class="fav spin"></span>' : t.favicon ? `<img class="fav" src="${esc(t.favicon)}" alt="">` : `<span class="fav ph">${letter}</span>`;
       html += `<div class="tab${t.id === w.activeTabId ? ' active' : ''}${t.discarded ? ' discarded' : ''}${t.keep ? ' keep' : ''}${t.pinned ? ' pinned' : ''}" data-id="${t.id}" data-gid="${t.groupId ?? ''}"${g ? ` style="--gc:${esc(g.color)}"` : ''} title="${esc(t.title)}">${fav}<span class="tab-title">${esc(t.title)}</span>${t.audible || t.muted ? `<button class="tab-audio${t.muted ? ' muted' : ''}" data-mute="${t.id}" title="${t.muted ? 'Unmute tab' : 'Mute tab'}">${svg(t.muted ? 'mute' : 'volume')}</button>` : ''}<button class="tab-close" data-close="${t.id}" title="Close tab">${svg('x')}</button></div>`;
     }
     setHTML($('#tabs'), html);
@@ -302,6 +305,7 @@
     if (e.button !== 0 || renaming) return;
     const el = e.target.closest('.tab');
     if (!el || e.target.closest('[data-close]')) return;
+    if (vert() && el.classList.contains('pinned')) return;      // pinned icons sit in a grid at the top: use the tab menu to unpin
     drag = { el, id: +el.dataset.id, startX: vert() ? e.clientY : e.clientX, active: false, target: null, key: '', raf: 0, dx: 0 };
   });
   window.addEventListener('pointermove', (e) => {
@@ -321,7 +325,7 @@
     const box = $('#tabs');
     box.__h = null;
     box.classList.add('drag');
-    drag.els = [...box.children];
+    drag.els = [...box.children].filter((el) => !(vert() && el.classList.contains('pinned')));
     drag.rects = drag.els.map((el) => {
       const r = el.getBoundingClientRect(), cs = getComputedStyle(el);
       return vert() ? { left: r.top, width: r.height, ml: parseFloat(cs.marginTop) || 0, mr: parseFloat(cs.marginBottom) || 0 }
