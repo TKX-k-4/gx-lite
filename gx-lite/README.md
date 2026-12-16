@@ -66,6 +66,10 @@ Updates are skipped when running with `npm start`.
 ## Chromium plan
 `chromium-plan/` holds the plan and build scripts for the future "shave Chromium" browser. It is not part of the installer.
 
+## What's new in 0.3.8
+- **Automation check:** `disable-blink-features=AutomationControlled` is set (no `--enable-automation` or remote debugging port is used anywhere), and at start-up the Console panel prints the user agent and `navigator.webdriver` so you can confirm there is no "Electron" and no `true`.
+- **Developer tools:** F12 opens them (Ctrl+Shift+I / Alt+Cmd+I as before) for the page you are focused on, a sidebar app or the tab. They are never opened automatically; right-click > Inspect also works.
+
 ## What's new in 0.3.7
 - **Google sites left alone:** pages on Google's own sites (sign-in, AI Studio, Cloud, Gmail) are never slowed by adaptive bandwidth, never frozen, never get a debugger attached, and are not ad-blocked. Settings > Google sites > *Google compatibility* also gives them the `window.chrome` object real Chrome has (Electron pages lack it) and hides the "Electron" client-hint brand. This is aimed at AI Studio's "The request is suspicious"; Google decides that on its own servers, so if it persists use **Open in default browser** (tab menu) to create the project or key there.
 - Tab menu: **Open in default browser**.

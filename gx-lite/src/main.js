@@ -63,6 +63,8 @@ if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
 
 // Lean Chromium: drop features a small browser doesn't need.
 // NOTE: Extension support is intentionally absent. We never call session.loadExtension().
+// never look automated: navigator.webdriver stays false (no --enable-automation, no remote debugging port; this also switches off Blink's own automation flag)
+app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
 app.commandLine.appendSwitch('disable-features', 'Translate,MediaRouter,OptimizationHints,Prerender2,AutofillServerCommunication,CertificateTransparencyComponentUpdater');
 app.commandLine.appendSwitch('log-level', '3'); // hides harmless Chromium log noise (e.g. macOS certificate parsing messages)
 // Trim Chromium's background extras (update checks, telemetry-style pings, phishing lists, crash uploads).
@@ -1090,7 +1092,8 @@ function buildMenu() {
       { label: 'Actual Size', accelerator: 'CmdOrCtrl+0', click: () => zoom(0) },
       { role: 'togglefullscreen' },
       { type: 'separator' },
-      { label: 'Developer Tools', accelerator: isMac ? 'Alt+Cmd+I' : 'Ctrl+Shift+I', click: () => wcOf()?.toggleDevTools() },
+      { label: 'Developer Tools', accelerator: isMac ? 'Alt+Cmd+I' : 'Ctrl+Shift+I', click: () => focusedPageWc()?.toggleDevTools() },   // never opened automatically
+      { label: 'Developer Tools (F12)', accelerator: 'F12', visible: false, click: () => focusedPageWc()?.toggleDevTools() },
       { label: 'Browser UI DevTools', click: () => ui.openDevTools({ mode: 'detach' }) }
     ] },
     { label: 'Workspaces', submenu: [
@@ -1208,6 +1211,14 @@ function createWindow() {
   });
   win.loadFile(path.join(RENDERER_DIR, 'index.html'));
   ui.on('did-finish-load', () => { sentRev = { bm: -1, ic: -1 }; });   // a (re)loaded window needs everything again
+  ui.once('did-finish-load', () => {
+    // self-check, visible in the Console panel: the user agent must not say Electron and navigator.webdriver must be false
+    ui.executeJavaScript('JSON.stringify({ ua: navigator.userAgent, webdriver: navigator.webdriver })').then((r) => {
+      const v = JSON.parse(r);
+      console.log(`[check] user agent: ${v.ua}`);
+      console.log(`[check] navigator.webdriver = ${v.webdriver}${v.webdriver ? '  <- WARNING: sites will treat this browser as automated' : ' (good)'}${/electron/i.test(v.ua) ? '  <- WARNING: the user agent still says Electron' : ''}`);
+    }).catch(() => {});
+  });
   ui.once('did-finish-load', () => { if (!restoreSession()) newTab(); else loadKeptTabs(); sessionReady = true; if (pendingExternalUrl) { newTab(pendingExternalUrl); pendingExternalUrl = null; } });
 }
 
