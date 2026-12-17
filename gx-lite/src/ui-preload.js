@@ -40,6 +40,7 @@ contextBridge.exposeInMainWorld('gx', {
   find: (o) => send('find', o),
   findStop: () => send('find:stop'),
   togglePanel: (id) => send('panel:toggle', id),
+  appMenu: (id) => send('app:menu', id),
   toggleBookmark: () => send('bookmark:toggle'),
   openBookmark: (id, inNewTab) => send('bookmark:open', id, inNewTab),
   bookmarkMenu: (id) => send('bookmark:menu', id),

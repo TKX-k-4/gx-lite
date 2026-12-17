@@ -102,6 +102,10 @@ body.vtabs.vcompact .group-chip .gc-n{display:none}
 .sb-btn{width:38px;height:38px;border-radius:8px;display:grid;place-items:center;color:var(--dim);position:relative}
 .sb-btn:hover{background:rgba(255,255,255,.07);color:var(--text)}
 .sb-btn.active{background:var(--panel2);color:var(--text)}
+/* a sidebar app set to "Keep loaded": the same lighter navy as a kept tab */
+.sb-btn.keep{background:#1d3566}
+.sb-btn.keep:hover{background:#244080}
+.sb-btn.keep.active{background:#2a4a8f}
 .sb-btn.active::before{content:"";position:absolute;left:-9px;top:9px;bottom:9px;width:3px;border-radius:0 3px 3px 0;background:var(--accent)}
 .ws-btn{font-weight:600}
 .ws-btn.has{color:var(--text)}

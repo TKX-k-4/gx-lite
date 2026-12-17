@@ -11,7 +11,7 @@ if (process.platform === 'darwin') {
 
 // Google's sign-in and AI Studio look at navigator.userAgentData: if it lists an "Electron" brand, take it out and show the usual
 // "Google Chrome" entry (the user agent text and the sec-ch-ua header are cleaned in the main process). Only on Google's own sites.
-if (/(^|\.)(google\.[a-z.]{2,6}|googleapis\.com|gstatic\.com|google\.dev)$/i.test(location.hostname) && (() => { try { return ipcRenderer.sendSync('gx:google-compat') !== false; } catch { return true; } })()) {
+if (/(^|\.)(google\.[a-z.]{2,6}|googleapis\.com|gstatic\.com|google\.dev|withgoogle\.com|googleusercontent\.com)$/i.test(location.hostname) && (() => { try { return ipcRenderer.sendSync('gx:google-compat') !== false; } catch { return true; } })()) {
   try {
     contextBridge.executeInMainWorld({ func: () => {
       // Real Chrome always has window.chrome (loadTimes, csi, app); Electron pages do not, which Google's abuse checks notice.
@@ -29,8 +29,10 @@ if (/(^|\.)(google\.[a-z.]{2,6}|googleapis\.com|gstatic\.com|google\.dev)$/i.tes
         if (c && !out.some((b) => b.brand === 'Google Chrome')) out.push({ brand: 'Google Chrome', version: c.version });
         return out;
       };
-      const proto = Object.getPrototypeOf(ud), bd = Object.getOwnPropertyDescriptor(proto, 'brands'), hv = proto.getHighEntropyValues;
+      const proto = Object.getPrototypeOf(ud), bd = Object.getOwnPropertyDescriptor(proto, 'brands'), hv = proto.getHighEntropyValues, tj = proto.toJSON;
       if (bd && bd.get) Object.defineProperty(proto, 'brands', { get() { return fix(bd.get.call(this)); }, configurable: true });
+      // toJSON() reads Blink's own list instead of going through the getter above, so it needs the same cleanup
+      if (typeof tj === 'function') proto.toJSON = function () { const r = tj.call(this); if (r && Array.isArray(r.brands)) r.brands = fix(r.brands); return r; };
       if (hv) proto.getHighEntropyValues = function (hints) { return hv.call(this, hints).then((r) => { if (r.brands) r.brands = fix(r.brands); if (r.fullVersionList) r.fullVersionList = fix(r.fullVersionList); return r; }); };
     } });
   } catch { /* older Electron: the header fix still applies */ }

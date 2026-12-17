@@ -114,7 +114,7 @@ const APPS = {
 // 0.3.0: sidebar apps float over the page by default (like Opera GX). terminalAgent: 'pi' | 'opencode' | 'shell'.
 // dnsMode: 'off' (system DNS) | 'automatic' (secure DNS first, system DNS as a fallback) | 'secure' (secure DNS only)
 const DEFAULT_SETTINGS = {
-  accent: '#3b82f6', wallpaper: 'default', wallpaperImage: '', adBlock: true, panelMode: 'overlay', terminalAgent: 'opencode', tabLayout: 'horizontal', vtabsCompact: false, adaptiveBandwidth: true, googleCompat: true, shareWorkspaceLogins: true, appsFollowWorkspace: false, dnsMode: 'off', dnsProvider: 'cloudflare', dnsCustom: '', searchSuggest: true, aiModel: 'gemini-3.8-flash', unloadMinutes: 5, lowMemory: false, terminalOpencode: true, freezeTabs: false, spellcheck: true, savePasswords: true, autofillPasswords: true, autofillProfile: true, saveHistory: true,
+  accent: '#3b82f6', wallpaper: 'default', wallpaperImage: '', adBlock: true, panelMode: 'overlay', terminalAgent: 'opencode', appKeep: {}, tabLayout: 'horizontal', vtabsCompact: false, adaptiveBandwidth: true, googleCompat: true, shareWorkspaceLogins: true, appsFollowWorkspace: false, dnsMode: 'off', dnsProvider: 'cloudflare', dnsCustom: '', searchSuggest: true, aiModel: 'gemini-3.8-flash', unloadMinutes: 5, lowMemory: false, terminalOpencode: true, freezeTabs: false, spellcheck: true, savePasswords: true, autofillPasswords: true, autofillProfile: true, saveHistory: true,
   showClock: true, showSpeedDial: true, showBookmarksBar: true,
   sidebarApps: { discord: true, youtube: true, wikipedia: true, claude: true, perplexity: true, github: true, spotify: true, zai: true, gmail: true }
 };
@@ -206,7 +206,11 @@ function adHandler(details, cb) {
   try { host = new URL(details.url).hostname; } catch { return cb({}); }
   if (!isAdHost(host)) return cb({});
   const t = wcTabs.get(details.webContentsId);
-  if (t && GOOGLE_OWNED.test(hostOf(t.url))) return cb({});   // Google's account, AI Studio and Cloud pages use these hosts for their own checks
+  // Who is asking? A new sign-in popup is still "about:blank" in our records and sidebar apps are not in the tab map at all, so
+  // besides the remembered address, look at the page's live address and at who started the request.
+  let live = '';
+  try { const wc = webContents.fromId(details.webContentsId); if (wc && !wc.isDestroyed()) live = wc.getURL(); } catch {}
+  if ([live, t && t.url, details.initiator, details.referrer].some((u) => u && GOOGLE_OWNED.test(hostOf(u)))) return cb({});   // Google's own pages use these hosts for their own checks
   if (t) { t.blocked = (t.blocked || 0) + 1; pushState(); }
   cb({ cancel: true });
 }
@@ -219,16 +223,20 @@ function chromeBrands(value) {
   if (chromium && !items.some((x) => /^"Google Chrome"/i.test(x))) items.push(chromium.replace(/^"Chromium"/i, '"Google Chrome"'));
   return items.join(', ');
 }
-const GOOGLE_URLS = ['https://*.google.com/*', 'https://*.googleapis.com/*', 'https://*.gstatic.com/*', 'https://*.googleusercontent.com/*', 'https://*.google.dev/*'];
+const GOOGLE_URLS = ['https://*.google.com/*', 'https://*.googleapis.com/*', 'https://*.gstatic.com/*', 'https://*.googleusercontent.com/*', 'https://*.google.dev/*', 'https://*.withgoogle.com/*'];
+const BRAND_HEADERS = /^sec-ch-ua(-full-version-list)?$/i;     // the two client hints that list browser brands (the second one is sent when a site asks for details)
 function prepSession(partition) {
   const s = session.fromPartition(partition);
   if (!preparedSessions.has(partition)) {
     preparedSessions.add(partition);
     s.setUserAgent(UA);
     s.webRequest.onBeforeSendHeaders({ urls: GOOGLE_URLS }, (d, cb) => {
-      const h = d.requestHeaders, k = Object.keys(h).find((x) => x.toLowerCase() === 'sec-ch-ua');
-      if (k && /electron/i.test(String(h[k]))) { h[k] = chromeBrands(h[k]); return cb({ requestHeaders: h }); }
-      cb({});
+      // same switch as the page-side fixes (Settings > Google sites), so headers and JavaScript never disagree
+      if (settingsStore && settings().googleCompat === false) return cb({});
+      const h = d.requestHeaders;
+      let changed = false;
+      for (const k of Object.keys(h)) if (BRAND_HEADERS.test(k) && /electron/i.test(String(h[k]))) { h[k] = chromeBrands(h[k]); changed = true; }
+      cb(changed ? { requestHeaders: h } : {});
     });
     s.setPermissionRequestHandler((_wc, perm, cb) => cb(ALLOWED_PERMS.has(perm)));
     s.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, adHandler);
@@ -255,14 +263,15 @@ function dropPanel(id) {
 function resyncSessions() {
   if (!win || win.isDestroyed()) return;
   for (const t of tabs.values()) if (t.view && !t.popup && t.partition !== wsPartition(t.ws)) destroyView(t);
-  const reopen = [];
+  const reopen = [], kept = [];
   for (const id of Object.keys(panels)) {
     if (!/^https?:/.test(APPS[id] || '') || panels[id].partition === panelPartition(id)) continue;
-    if (id === activePanel) { activePanel = null; reopen.push(id); }
+    if (id === activePanel) { activePanel = null; reopen.push(id); } else if (appKept(id)) kept.push(id);
     dropPanel(id);
   }
   refresh();
   for (const id of reopen) togglePanel(id);
+  for (const id of kept) createPanel(id);                      // apps that must stay loaded come back in the new logins
 }
 
 function normalize(input) {
@@ -884,28 +893,61 @@ function closeTabs(ids) {
 }
 
 // ---------- sidebar app panels ----------
+// Loads a sidebar app (a view with its page) if it is not loaded yet. It stays hidden until togglePanel shows it.
+function createPanel(appId) {
+  const part = panelPartition(appId);
+  if (panels[appId] && panels[appId].partition !== part) dropPanel(appId);       // the logins it should use changed
+  if (panels[appId]) return panels[appId];
+  prepSession(part);
+  const view = new WebContentsView({ webPreferences: { preload: PRELOAD_TAB, sandbox: true, contextIsolation: true, partition: part } });
+  view.webContents.setWindowOpenHandler(makeOpenHandler(null, part));
+  view.webContents.on('context-menu', (_e, p) => pageMenu(view.webContents, p, null));
+  view.webContents.on('enter-html-full-screen', () => { fsPanel = appId; enterHtmlFullScreen(); });
+  view.webContents.on('leave-html-full-screen', () => { if (fsPanel === appId) fsPanel = null; leaveHtmlFullScreen(); });
+  view.setVisible(false);
+  view.setBounds({ x: contentRect.x, y: contentRect.y, width: Math.max(260, panelWidth), height: contentRect.height });
+  win.contentView.addChildView(view);
+  view.webContents.loadURL(APPS[appId]).catch(() => {});
+  return (panels[appId] = { view, lastShown: Date.now(), partition: part });
+}
 function togglePanel(appId) {
   if (!APPS[appId]) return;
   if (activePanel === appId) { activePanel = null; refresh(); return; }
-  const part = panelPartition(appId);
-  if (panels[appId] && panels[appId].partition !== part) dropPanel(appId);       // the logins it should use changed
-  if (!panels[appId]) {
-    prepSession(part);
-    const view = new WebContentsView({ webPreferences: { preload: PRELOAD_TAB, sandbox: true, contextIsolation: true, partition: part } });
-    view.webContents.setWindowOpenHandler(makeOpenHandler(null, part));
-    view.webContents.on('context-menu', (_e, p) => pageMenu(view.webContents, p, null));
-    view.webContents.on('enter-html-full-screen', () => { fsPanel = appId; enterHtmlFullScreen(); });
-    view.webContents.on('leave-html-full-screen', () => { if (fsPanel === appId) fsPanel = null; leaveHtmlFullScreen(); });
-    win.contentView.addChildView(view);
-    view.webContents.loadURL(APPS[appId]).catch(() => {});
-    panels[appId] = { view, lastShown: Date.now(), partition: part };
-  }
+  createPanel(appId);
   activePanel = appId;
   win.contentView.addChildView(panels[appId].view); // raise to top
   ensureResizer();
   refresh();
   panels[appId].view.webContents.focus();
 }
+// "Keep loaded" (right-click a sidebar app): the app is loaded in the background, so it opens instantly, keeps its state
+// (a chat, a song) and is never unloaded to save memory. It is brought back after a restart too.
+const webApp = (id) => /^https?:/.test(APPS[id] || '');
+const appKept = (id) => !!(settings().appKeep && settings().appKeep[id]);
+function setAppKeep(id, on) {
+  if (!webApp(id)) return;
+  settings().appKeep = { ...(settings().appKeep || {}), [id]: !!on };
+  settingsStore.save();
+  if (on) createPanel(id);
+  console.log(`[apps] ${on ? 'keeping' : 'no longer keeping'} ${id} loaded`);
+  pushState(); broadcastToPages('settings', settings());
+}
+function loadKeptApps() {
+  const ids = Object.keys(APPS).filter((id) => webApp(id) && appKept(id) && settings().sidebarApps[id] !== false && !panels[id]);
+  ids.forEach((id, i) => setTimeout(() => { if (win && !win.isDestroyed() && appKept(id) && !panels[id]) { createPanel(id); pushState(); } }, 2500 + i * 900));
+}
+ipcMain.on('app:menu', (e, id) => {
+  if (e.sender !== ui || !webApp(id)) return;
+  const p = panels[id];
+  Menu.buildFromTemplate([
+    { label: activePanel === id ? 'Close' : 'Open', click: () => togglePanel(id) },
+    { label: 'Keep loaded', type: 'checkbox', checked: appKept(id), click: () => setAppKeep(id, !appKept(id)) },
+    { type: 'separator' },
+    { label: 'Reload', enabled: !!p && !p.view.webContents.isDestroyed(), click: () => p.view.webContents.reload() },
+    { label: 'Unload (free memory)', enabled: !!p && id !== activePanel && !appKept(id), click: () => { dropPanel(id); pushState(); } },
+    { label: 'Open in a tab', click: () => newTab(APPS[id]) }
+  ]).popup({ window: win });
+});
 
 // ---------- memory: discard idle tabs and panels ----------
 function sweep() {
@@ -921,7 +963,7 @@ function sweep() {
     if (lim && now - t.lastShown > lim && !wc.isCurrentlyAudible()) { console.log(`[memory] unloaded idle tab: ${hostOf(t.url)}`); destroyView(t); }
   }
   for (const [id, p] of Object.entries(panels)) {
-    if (id === activePanel || id === 'terminal' || !lim) continue;
+    if (id === activePanel || id === 'terminal' || !lim || appKept(id)) continue;
     const wc = p.view.webContents;
     if (now - p.lastShown > lim * 1.5 && !wc.isCurrentlyAudible()) {
       try { win.contentView.removeChildView(p.view); wc.close(); } catch {}
@@ -1219,7 +1261,7 @@ function createWindow() {
       console.log(`[check] navigator.webdriver = ${v.webdriver}${v.webdriver ? '  <- WARNING: sites will treat this browser as automated' : ' (good)'}${/electron/i.test(v.ua) ? '  <- WARNING: the user agent still says Electron' : ''}`);
     }).catch(() => {});
   });
-  ui.once('did-finish-load', () => { if (!restoreSession()) newTab(); else loadKeptTabs(); sessionReady = true; if (pendingExternalUrl) { newTab(pendingExternalUrl); pendingExternalUrl = null; } });
+  ui.once('did-finish-load', () => { if (!restoreSession()) newTab(); else loadKeptTabs(); loadKeptApps(); sessionReady = true; if (pendingExternalUrl) { newTab(pendingExternalUrl); pendingExternalUrl = null; } });
 }
 
 // ---------- IPC ----------
@@ -1381,9 +1423,10 @@ ipcMain.handle('settings:set', (e, patch) => {
     if (k === 'adaptiveBandwidth' || k === 'googleCompat' || k === 'shareWorkspaceLogins' || k === 'appsFollowWorkspace') patch[k] = !!patch[k];
     if (k === 'tabLayout' && !['horizontal', 'vertical'].includes(patch[k])) continue;
     if (k === 'terminalAgent' && !['pi', 'opencode', 'shell'].includes(patch[k])) continue;
-    if (k === 'dnsMode' && !['off', 'automatic', 'secure'].includes(patch[k])) continue;
+    if (k === 'dnsMode' && !['off', 'automatic', 'secure', 'constant'].includes(patch[k])) continue;
     if (k === 'dnsProvider' && !Object.keys(DNS_PROVIDERS).includes(patch[k])) continue;
     if (k === 'dnsCustom') patch[k] = String(patch[k] || '').trim().slice(0, 300);
+    if (k === 'appKeep') continue;                        // changed only through the app's right-click menu (setAppKeep)
     d[k] = k === 'sidebarApps' ? { ...d.sidebarApps, ...patch.sidebarApps } : patch[k];
   }
   settingsStore.save();
@@ -1412,9 +1455,40 @@ function dnsServers() {
   if (s.dnsProvider === 'custom') return /^https:\/\/[^\s]+$/i.test(s.dnsCustom || '') ? [s.dnsCustom] : [];
   return [(DNS_PROVIDERS[s.dnsProvider] || DNS_PROVIDERS.cloudflare).url];
 }
+// "Constant": secure DNS only, never the network's own DNS, with the other providers as backups. GX Lite checks every 45 seconds that
+// the provider answers; after two failed checks it moves on to the next provider, and it applies the setting again after sleep.
+const DNS_BACKUPS = ['cloudflare', 'google', 'quad9', 'adguard'];
+let dnsRotate = 0, dnsFails = 0, dnsWatch = null;
+function dnsServerList() {
+  const all = [...dnsServers()];
+  for (const k of DNS_BACKUPS) if (!all.includes(DNS_PROVIDERS[k].url)) all.push(DNS_PROVIDERS[k].url);
+  const n = dnsRotate % all.length;
+  return [...all.slice(n), ...all.slice(0, n)];
+}
+async function dnsHealth() {
+  if (settings().dnsMode !== 'constant' || !net.online) return;       // offline: nothing to fix
+  try {
+    const r = await Promise.race([net.resolveHost('cloudflare.com', { cacheUsage: 'disallowed', queryType: 'A' }), new Promise((_, rej) => setTimeout(() => rej(new Error('timed out')), 6000))]);
+    if (!(r.endpoints || []).length) throw new Error('no answer');
+    dnsFails = 0;
+  } catch {
+    if (++dnsFails < 2) return;
+    dnsFails = 0; dnsRotate++;
+    console.log('[dns] the secure DNS provider is not answering, switching to the next one');
+    applyDns();
+  }
+}
 function applyDns() {
   const s = settings(), mode = s.dnsMode || 'off';
+  clearInterval(dnsWatch); dnsWatch = null;
   try {
+    if (mode === 'constant') {
+      const servers = dnsServerList();
+      app.configureHostResolver({ secureDnsMode: 'secure', secureDnsServers: servers, enableBuiltInResolver: true });
+      dnsWatch = setInterval(dnsHealth, 45000);
+      console.log(`[dns] constant secure DNS via ${servers[0]} (backups: ${servers.length - 1})`);
+      return;
+    }
     if (mode === 'off') app.configureHostResolver({ secureDnsMode: 'automatic', secureDnsServers: [], enableBuiltInResolver: isMac });   // Chromium's own default
     else {
       const servers = dnsServers();
@@ -1885,7 +1959,7 @@ function memSnapshot() {
   for (const [id, p] of Object.entries(panels)) {
     const pid = pidOf(p.view.webContents);
     if (pid) { used.add(pid); counts.set(pid, (counts.get(pid) || 0) + 1); }
-    rows.push({ kind: 'app', id, name: id.charAt(0).toUpperCase() + id.slice(1), sub: 'Sidebar app', loaded: !!pid, active: id === activePanel, mb: mb(pid), pid });
+    rows.push({ kind: 'app', id, name: id.charAt(0).toUpperCase() + id.slice(1), sub: appKept(id) ? 'Sidebar app · kept loaded' : 'Sidebar app', loaded: !!pid, active: id === activePanel, mb: mb(pid), pid, keep: appKept(id) });
   }
   for (const r of rows) r.shared = r.pid && counts.get(r.pid) > 1;
   const total = Math.round(metrics.reduce((a, m) => a + m.memory.workingSetSize, 0) / 1024);
@@ -1895,7 +1969,7 @@ function memSnapshot() {
 ipcMain.handle('mem:get', (e) => (isInternal(e) ? memSnapshot() : null));
 ipcMain.on('mem:unload', (e, id) => { if (!isInternal(e)) return; const t = tabs.get(id); if (t && t !== activeTab() && !isPinned(t)) { destroyView(t); pushState(); } });
 ipcMain.on('mem:unload-panel', (e, id) => {
-  if (!isInternal(e) || id === activePanel || !panels[id]) return;
+  if (!isInternal(e) || id === activePanel || !panels[id] || appKept(id)) return;
   try { win.contentView.removeChildView(panels[id].view); panels[id].view.webContents.close(); } catch {}
   delete panels[id];
 });
@@ -2963,6 +3037,7 @@ app.whenReady().then(() => {
   panelWidth = sessionStore.data.panelWidth || 420;
   console.log(`[gx-lite] starting (Electron ${process.versions.electron}, Chromium ${process.versions.chrome})`);
   if (settings().dnsMode !== 'off') applyDns();
+  powerMonitor.on('resume', () => { if (settings().dnsMode === 'constant') { dnsFails = 0; applyDns(); } });   // sleeping can drop the resolver settings
   createWindow();
   buildMenu();
   setupExtensions();

@@ -220,7 +220,7 @@
 
   function renderApps() {
     setHTML($('#apps'), APPS.filter((a) => S.settings.sidebarApps[a.id]).map((a) =>
-      `<button class="sb-btn${S.activePanel === a.id ? ' active' : ''}" data-app="${a.id}" title="${a.label}">${S.appIcons && S.appIcons[a.id] ? `<img class="app-icon${a.light ? ' light' : ''}" src="${S.appIcons[a.id]}" alt="">` : `<span class="glyph" style="background:${a.color};${a.dark ? 'color:#222' : ''}">${a.glyph}</span>`}</button>`).join(''));
+      `<button class="sb-btn${S.activePanel === a.id ? ' active' : ''}${S.settings.appKeep && S.settings.appKeep[a.id] ? ' keep' : ''}" data-app="${a.id}" title="${a.label}">${S.appIcons && S.appIcons[a.id] ? `<img class="app-icon${a.light ? ' light' : ''}" src="${S.appIcons[a.id]}" alt="">` : `<span class="glyph" style="background:${a.color};${a.dark ? 'color:#222' : ''}">${a.glyph}</span>`}</button>`).join(''));
   }
 
   function renderToolbar() {
@@ -387,6 +387,7 @@
   // ---------- sidebar ----------
   $('#ws').addEventListener('click', (e) => { const b = e.target.closest('[data-ws]'); if (b) gx.switchWs(+b.dataset.ws); });
   $('#apps').addEventListener('click', (e) => { const b = e.target.closest('[data-app]'); if (b) gx.togglePanel(b.dataset.app); });
+  $('#apps').addEventListener('contextmenu', (e) => { const b = e.target.closest('[data-app]'); if (b) { e.preventDefault(); gx.appMenu(b.dataset.app); } });   // Open, Keep loaded, Reload, Unload
   $('#btn-settings').onclick = () => gx.openSettings('');
   $('#btn-console').onclick = () => gx.togglePanel('console');
   $('#btn-terminal').onclick = () => gx.togglePanel('terminal');

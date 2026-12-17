@@ -66,6 +66,11 @@ Updates are skipped when running with `npm start`.
 ## Chromium plan
 `chromium-plan/` holds the plan and build scripts for the future "shave Chromium" browser. It is not part of the installer.
 
+## What's new in 0.3.9
+- **Sidebar apps: right-click > Keep loaded.** The app loads in the background, opens instantly, keeps its state, is never unloaded to save memory and comes back after a restart. It shows in the same lighter navy as a kept tab. The menu also has Open/Close, Reload, Unload and Open in a tab.
+- **Secure DNS: Constant mode.** Secure DNS only, with Cloudflare, Google, Quad9 and AdGuard as backups: GX Lite checks every 45 seconds that the provider answers, moves to the next one after two failed checks, and applies the setting again after sleep.
+- **Google fixes:** the `sec-ch-ua-full-version-list` header is cleaned like `sec-ch-ua`, `navigator.userAgentData.toJSON()` is cleaned like `brands`, both header and page fixes now follow the *Google compatibility* switch, and the ad blocker's Google exemption also covers sidebar apps and brand-new sign-in popups (it looked only at the tab's remembered address).
+
 ## What's new in 0.3.8
 - **Automation check:** `disable-blink-features=AutomationControlled` is set (no `--enable-automation` or remote debugging port is used anywhere), and at start-up the Console panel prints the user agent and `navigator.webdriver` so you can confirm there is no "Electron" and no `true`.
 - **Developer tools:** F12 opens them (Ctrl+Shift+I / Alt+Cmd+I as before) for the page you are focused on, a sidebar app or the tab. They are never opened automatically; right-click > Inspect also works.
